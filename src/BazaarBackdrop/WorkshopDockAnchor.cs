@@ -46,7 +46,7 @@ internal static class BppWorkshopDockPatch
 
     private static void Postfix(MethodBase __originalMethod, object __instance, bool __result,
         Button[] __0, Button __1, RectTransform __2, float __3) =>
-        Plugin.WorkshopUi?.SyncBppDock(__originalMethod, __instance, __0, __1, __2, __3, __result);
+        Plugin.WorkshopUi?.Dock.Sync(__originalMethod, __instance, __0, __1, __2, __3, __result);
 }
 
 internal sealed class WorkshopDockAnchor(GameObject fallback, UnityAction open)
@@ -64,9 +64,8 @@ internal sealed class WorkshopDockAnchor(GameObject fallback, UnityAction open)
             _gear = gear;
             _failed = false;
         }
-        if (lobby == null) return;
-        fallback.SetActive(true);
-        if (!Ready || gear == null) return;
+        fallback.SetActive(lobby != null && (!Ready || gear == null));
+        if (lobby == null || !Ready || gear == null) return;
         try
         {
             var controller = gear.GetComponent(ControllerType);
@@ -78,7 +77,18 @@ internal sealed class WorkshopDockAnchor(GameObject fallback, UnityAction open)
     internal void Sync(MethodBase resolver, object layout, Button[] sceneButtons, Button gear,
         RectTransform book, float gap, bool bookPlaced)
     {
-        if (_failed || _syncing || gear != _gear || book.name != "BPP_DockButton_CollectionPanel_MainMenu") return;
+        if (_syncing || gear != _gear || book.name != "BPP_DockButton_CollectionPanel_MainMenu") return;
+        if (!bookPlaced)
+        {
+            if (_entry != null) _entry.gameObject.SetActive(false);
+            fallback.SetActive(false);
+            return;
+        }
+        if (_failed)
+        {
+            fallback.SetActive(true);
+            return;
+        }
         _syncing = true;
         try
         {
@@ -99,9 +109,9 @@ internal sealed class WorkshopDockAnchor(GameObject fallback, UnityAction open)
             rect.sizeDelta = book.sizeDelta;
             SyncCanvas.Invoke(gear.GetComponent(ControllerType), new object[] { rect });
             bool placed = resolver.Invoke(layout, new object?[]
-                { sceneButtons, gear, rect, gap, null, bookPlaced ? book : null, false }) is true;
-            fallback.SetActive(!placed);
+                { sceneButtons, gear, rect, gap, null, book, false }) is true;
             rect.gameObject.SetActive(placed);
+            fallback.SetActive(!placed);
         }
         catch (Exception e) { Fail(e); }
         finally { _syncing = false; }

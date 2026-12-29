@@ -2,28 +2,83 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Reflection;
 using System.Threading;
 using BazaarBackdrop.Core;
 using UnityEngine;
-using UnityEngine.Events;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using static BazaarBackdrop.WorkshopArt;
 
 namespace BazaarBackdrop;
 
+// BPP treats every active UI Button as an obstacle when placing its book.
+internal sealed class PointerButton : MonoBehaviour, IPointerClickHandler, IPointerEnterHandler,
+    IPointerExitHandler, IPointerDownHandler, IPointerUpHandler
+{
+    internal Action? OnClick;
+    internal Graphic? Target;
+    internal Color NormalColor, HoverColor, PressedColor;
+    internal bool EnableHover = true, Interactable = true;
+    private bool _hovered, _pressed;
+
+    internal void RefreshVisual()
+    {
+        if (Target == null) return;
+        Target.color = !EnableHover || !Interactable ? NormalColor :
+            _pressed ? PressedColor : _hovered ? HoverColor : NormalColor;
+    }
+
+    public void OnPointerEnter(PointerEventData e)
+    {
+        _hovered = EnableHover && Interactable;
+        RefreshVisual();
+    }
+
+    public void OnPointerExit(PointerEventData e)
+    {
+        _hovered = false;
+        RefreshVisual();
+    }
+
+    public void OnPointerDown(PointerEventData e)
+    {
+        if (e.button != PointerEventData.InputButton.Left) return;
+        _pressed = EnableHover && Interactable;
+        RefreshVisual();
+    }
+
+    public void OnPointerUp(PointerEventData e)
+    {
+        if (e.button != PointerEventData.InputButton.Left) return;
+        _pressed = false;
+        RefreshVisual();
+    }
+
+    public void OnPointerClick(PointerEventData e)
+    {
+        if (Interactable && e.button == PointerEventData.InputButton.Left) OnClick?.Invoke();
+    }
+
+    private void OnDisable()
+    {
+        _hovered = _pressed = false;
+        RefreshVisual();
+    }
+}
+
 internal sealed class WorkshopUiController : MonoBehaviour
 {
     private static readonly Color Ink = new(.055f, .063f, .095f, .92f);
-    private static readonly Color Slate = new(.16f, .19f, .25f);
-    private static readonly Color Bronze = new(.53f, .33f, .14f);
+    private static readonly Color Slate = new(.13f, .16f, .22f, .88f);
+    private static readonly Color Bronze = new(.62f, .40f, .17f, .92f);
+    private static readonly Color Edge = new(1, .88f, .68f, .16f);
     private static readonly Color Glass = new(.03f, .04f, .07f, .80f);
-    private WorkshopDockAnchor _dock = null!;
+    internal WorkshopDockAnchor Dock { get; private set; } = null!;
     private VideoThumbnailer _videoThumbs = null!;
     private readonly AssetLifetime _textures = new();
     private readonly LinkedList<Card> _recent = new();
     private readonly List<Card> _cards = new();
-    private readonly List<(Image Face, Func<bool> Active)> _choices = new();
+    private readonly List<(PointerButton Button, Func<bool> Active)> _choices = new();
     private Plugin _plugin = null!;
     private BackdropConfig Config => _plugin.Settings;
     private CanvasGroup _motion = null!;
@@ -32,19 +87,19 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private Font _font = null!;
     private Text _percent = null!, _hint = null!;
     private CancellationTokenSource? _session;
-    private Image _updateButton = null!;
+    private PointerButton _updateButton = null!;
     private Text _updateTitle = null!, _updateStatus = null!;
     private UpdateState _updateState;
     private UpdateCheckResult? _available;
     private string _updateMessage = "";
     private bool _reading, _legacy = true;
 
-    private sealed class Card(BackdropItem item, RawImage preview, Button button, GameObject badge,
+    private sealed class Card(BackdropItem item, RawImage preview, PointerButton button, GameObject badge,
         GameObject glow, GameObject? play)
     {
         internal readonly BackdropItem Item = item;
         internal readonly RawImage Preview = preview;
-        internal readonly Button Button = button;
+        internal readonly PointerButton Button = button;
         internal readonly GameObject Badge = badge, Glow = glow;
         internal readonly GameObject? Play = play;
         internal bool Failed;
@@ -70,7 +125,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
         var ring = Box(rect, "Rim", 52, 52, 0, 0, new Color32(217,149,48,255), UiSprites.CircleRing);
         WorkshopArt.Add(button.transform, border: false);
         Click(button, Toggle, ring);
-        _dock = new WorkshopDockAnchor(button.gameObject, Toggle);
+        Dock = new WorkshopDockAnchor(button.gameObject, Toggle);
         _videoThumbs = new VideoThumbnailer(transform, _textures);
         _canvas.gameObject.SetActive(false);
     }
@@ -80,18 +135,14 @@ internal sealed class WorkshopUiController : MonoBehaviour
         Leave();
         enabled = true;
         _canvas.gameObject.SetActive(true);
-        _dock.Bind(menu);
+        Dock.Bind(menu);
     }
-
-    internal void SyncBppDock(MethodBase resolver, object layout, Button[] sceneButtons, Button gear,
-        RectTransform book, float gap, bool bookPlaced) =>
-        _dock.Sync(resolver, layout, sceneButtons, gear, book, gap, bookPlaced);
 
     internal void Leave()
     {
         enabled = false;
         Close();
-        _dock.Bind(null);
+        Dock.Bind(null);
         _canvas.gameObject.SetActive(false);
     }
 
@@ -118,20 +169,22 @@ internal sealed class WorkshopUiController : MonoBehaviour
         return image;
     }
 
-    private static Button Click(Image face, UnityAction action, Image? target = null)
+    private static PointerButton Click(Image face, Action action, Image? target = null)
     {
         face.raycastTarget = true;
-        var button = face.gameObject.AddComponent<Button>();
-        button.targetGraphic = target ?? face;
-        button.onClick.AddListener(action);
-        var colors = button.colors;
-        colors.colorMultiplier = 1.25f;
-        colors.normalColor = colors.selectedColor = new Color(.8f, .8f, .8f, .8f);
-        colors.highlightedColor = Color.white;
-        colors.pressedColor = new Color(.62f, .62f, .62f, .8f);
-        colors.fadeDuration = .12f;
-        button.colors = colors;
+        var button = face.gameObject.AddComponent<PointerButton>();
+        button.Target = target ?? face;
+        button.OnClick = action;
+        Tint(button, button.Target.color);
         return button;
+    }
+
+    private static void Tint(PointerButton button, Color normal)
+    {
+        button.NormalColor = normal;
+        button.HoverColor = Color.Lerp(normal, new Color(1, .82f, .52f), .18f);
+        button.PressedColor = Color.Lerp(normal, Color.black, .22f);
+        button.RefreshVisual();
     }
 
     private Text Label(Transform parent, string label, float x, float y, float w, int size,
@@ -152,15 +205,15 @@ internal sealed class WorkshopUiController : MonoBehaviour
         return text;
     }
 
-    private Image ActionButton(Transform parent, string title, float x, float y, float width,
-        UnityAction action, bool accent = false)
+    private PointerButton ActionButton(Transform parent, string title, float x, float y, float width,
+        Action action, bool accent = false)
     {
         var face = Box(parent, title, width, 36, x, y, accent ? Bronze : Slate);
-        Click(face, action);
-        Box(face.transform, "Edge", width, 36, 0, 0, new Color(1, .82f, .52f, accent ? .55f : .2f),
+        var button = Click(face, action);
+        Box(face.transform, "Edge", width, 36, 0, 0, Edge,
             UiSprites.RoundedBorder);
         Label(face.transform, title, 0, 0, width - 8, 16);
-        return face;
+        return button;
     }
 
     private Text Pill(Transform parent, string title, float x, float y, float width, Color color)
@@ -170,7 +223,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
     }
 
     private void Rule(float y) =>
-        Box(_panel, "Rule", 1084, 1.5f, 0, y, new Color(.85f, .58f, .19f, .45f));
+        Box(_panel, "Rule", 1092, 1.5f, 0, y, new Color(.87f, .73f, .47f, .22f), UiSprites.CenterGleam);
 
     private void Toggle()
     {
@@ -194,15 +247,26 @@ internal sealed class WorkshopUiController : MonoBehaviour
             var scrim = Box(root, "Scrim", 0, 0, 0, 0, new Color(0, 0, 0, .08f));
             scrim.rectTransform.anchorMin = Vector2.zero;
             scrim.rectTransform.anchorMax = Vector2.one;
-            Click(scrim, Close).transition = Selectable.Transition.None;
+            Click(scrim, Close).EnableHover = false;
             var dock = new Vector2(.5f, 0);
-            var shadow = Box(root, "Shadow", 1154, 466, 0, 12, new Color(0, 0, 0, .32f)).rectTransform;
+            var shadow = Box(root, "SoftShadow", 1184, 500, 0, 6,
+                new Color(0, 0, 0, .58f), UiSprites.SoftShadow).rectTransform;
             shadow.anchorMin = shadow.anchorMax = shadow.pivot = dock;
-            var panel = Box(root, "背景工坊", 1140, 452, 0, 22, Ink);
+            var panel = Box(root, "Panel", 1148, 464, 0, 24,
+                new Color(.047f, .058f, .094f, .91f), UiSprites.PanelRect);
             panel.raycastTarget = true;
             _panel = panel.rectTransform;
             _panel.anchorMin = _panel.anchorMax = _panel.pivot = dock;
-            WorkshopArt.Add(_panel, border: true);
+            panel.gameObject.AddComponent<Mask>().showMaskGraphic = true;
+            var top = new Vector2(.5f, 1);
+            var sheen = Box(_panel, "TopSheen", 1144, 56, 0, -2,
+                new Color(1, .94f, .82f, .055f), UiSprites.TopSheen).rectTransform;
+            sheen.anchorMin = sheen.anchorMax = sheen.pivot = top;
+            Box(_panel, "PanelBorder", 1148, 464, 0, 0, new Color(.87f, .73f, .47f, .42f), UiSprites.PanelBorder);
+            Box(_panel, "InnerHairline", 1144, 460, 0, 0, new Color(1, 1, 1, .05f), UiSprites.PanelBorder);
+            var gleam = Box(_panel, "CenterGleam", 360, 2, 0, -1,
+                new Color(.96f, .83f, .56f, .72f), UiSprites.CenterGleam).rectTransform;
+            gleam.anchorMin = gleam.anchorMax = top;
             Header();
             ShowUpdate();
             BuildGrid();
@@ -232,7 +296,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private void ShowUpdate()
     {
         if (_modal == null) return;
-        _updateButton.color = _updateState == UpdateState.Available ? new Color32(173, 104, 25, 255) : Slate;
+        Tint(_updateButton, _updateState == UpdateState.Available ? Bronze : Slate);
         _updateTitle.text = _updateState switch
         {
             UpdateState.Checking => "检查中…",
@@ -316,7 +380,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
             ActionButton(_panel, "打开目录", 0, -30, 160, Folder, true);
             return;
         }
-        var gallery = Box(_panel, "Gallery", 1084, 244, 0, 5, Color.clear);
+        var gallery = Box(_panel, "Gallery", 1102, 244, 0, 5, Color.clear);
         gallery.raycastTarget = true;
         var viewport = gallery.rectTransform;
         viewport.gameObject.AddComponent<RectMask2D>();
@@ -351,7 +415,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private void AddCard(BackdropItem item)
     {
         var frame = Rect(_content, "Card", 350, 218);
-        var glow = Box(frame, "Glow", 358, 226, 0, 0, new Color(1, .66f, .22f, .22f));
+        var glow = Box(frame, "Glow", 368, 236, 0, 0, new Color(.95f, .77f, .42f, .24f), UiSprites.SoftShadow);
         var body = Box(frame, "Media", 350, 218, 0, 0, Slate);
         body.gameObject.AddComponent<Mask>().showMaskGraphic = true;
         var preview = Rect(body.transform, "Preview", 350, 218).gameObject.AddComponent<RawImage>();
@@ -367,7 +431,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
         }
         var format = Path.GetExtension(item.FileName).Substring(1).ToUpperInvariant();
         Pill(body.transform, format == "JPEG" ? "JPG" : format, 129, 83, 66, Glass);
-        var badge = Pill(body.transform, "使用中", -125, 83, 74, new Color(.04f, .27f, .27f, .94f));
+        var badge = Pill(body.transform, "使用中", -125, 83, 74, new Color(.34f, .21f, .09f, .94f));
         Box(body.transform, "Gradient", 350, 58, 0, -80, Color.white, UiSprites.BottomGradient);
         Label(body.transform, BackdropLibrary.DisplayName(item.FileName, 24), 0, -82, 316, 18, true);
         var edge = Box(frame, "Edge", 350, 218, 0, 0, Color.white, UiSprites.RoundedBorder);
@@ -500,16 +564,18 @@ internal sealed class WorkshopUiController : MonoBehaviour
             bool active = card.Item.FileName == Config.SelectedFile;
             card.Glow.SetActive(active);
             card.Badge.SetActive(active);
-            var colors = card.Button.colors;
-            colors.colorMultiplier = 1;
-            colors.normalColor = colors.selectedColor = active ? Gold : new Color(.36f, .41f, .5f);
-            colors.highlightedColor = active ? new Color(1, .92f, .65f) : new Color(.85f, .65f, .36f);
-            colors.pressedColor = Bronze;
-            card.Button.colors = colors;
+            card.Button.NormalColor = active ? new Color(.95f, .77f, .42f) : Edge;
+            card.Button.HoverColor = active ? new Color(1, .92f, .65f) : new Color(.87f, .73f, .47f, .8f);
+            card.Button.PressedColor = Bronze;
+            card.Button.RefreshVisual();
         }
-        foreach (var choice in _choices) choice.Face.color = choice.Active() ? Bronze : Slate;
-        _percent.text = Mathf.RoundToInt(Config.DimOpacity * 100) + "%";
         bool video = Config.SelectedFile.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase);
+        foreach (var choice in _choices)
+        {
+            choice.Button.Interactable = !video || choice.Button.transform.parent != _motion.transform;
+            Tint(choice.Button, choice.Active() ? Bronze : Slate);
+        }
+        _percent.text = Mathf.RoundToInt(Config.DimOpacity * 100) + "%";
         _motion.alpha = video ? .42f : 1;
         _motion.interactable = !video;
         _hint.text = video ? "动态视频" : Config.FitMode == BackdropFitMode.Contain ? "仅铺满生效" : "";
@@ -540,6 +606,6 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private void OnDestroy()
     {
         Close();
-        _dock.Bind(null);
+        Dock.Bind(null);
     }
 }

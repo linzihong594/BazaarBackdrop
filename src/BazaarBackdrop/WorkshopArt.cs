@@ -89,10 +89,23 @@ internal static class UiSprites
     private static readonly AssetLifetime Assets = new();
     private static Sprite? _rect, _border, _circle, _ring, _gradient;
 
-    internal static Sprite RoundedRect => _rect ??= Shape(false, false);
-    internal static Sprite RoundedBorder => _border ??= Shape(false, true);
-    internal static Sprite Circle => _circle ??= Shape(true, false);
-    internal static Sprite CircleRing => _ring ??= Shape(true, true);
+    private static Sprite? _panel, _panelBorder, _shadow, _sheen, _gleam;
+
+    internal static Sprite RoundedRect => _rect ??= Shape(32, 8, 10);
+    internal static Sprite RoundedBorder => _border ??= Shape(32, 8, 10, 1.5f);
+    internal static Sprite Circle => _circle ??= Shape(64, 32, 0);
+    internal static Sprite CircleRing => _ring ??= Shape(64, 32, 0, 3);
+    internal static Sprite PanelRect => _panel ??= Shape(64, 16, 20);
+    internal static Sprite PanelBorder => _panelBorder ??= Shape(64, 16, 20, 1.5f);
+    internal static Sprite SoftShadow => _shadow ??= Create(64, 64, new Vector4(24, 24, 24, 24), (x, y) =>
+    {
+        float depth = Depth(x, y, 64, 24);
+        return new Color(1, 1, 1, Mathf.SmoothStep(0, 1, (depth - .5f) / 23f));
+    });
+    internal static Sprite TopSheen => _sheen ??= Create(4, 64, Vector4.zero, (_, y) =>
+        new Color(1, 1, 1, Mathf.SmoothStep(0, 1, y / 63f)));
+    internal static Sprite CenterGleam => _gleam ??= Create(128, 4, Vector4.zero, (x, _) =>
+        new Color(1, 1, 1, Mathf.SmoothStep(0, 1, Mathf.Min(x, 127 - x) / 63f)));
     internal static Sprite BottomGradient => _gradient ??= Create(4, 64, Vector4.zero, (_, y) =>
     {
         float t = y / 63f;
@@ -100,19 +113,23 @@ internal static class UiSprites
         return new Color32(7, 9, 14, (byte)Mathf.RoundToInt(255 * a));
     });
 
-    private static Sprite Shape(bool circle, bool outline)
+    // Signed distance from the outer edge, positive inside the rounded rectangle.
+    private static float Depth(int x, int y, int size, float radius)
     {
-        int size = circle ? 64 : 32;
-        float radius = circle ? 32 : 8;
-        float Distance(int i) => Mathf.Max(0, Mathf.Abs(i + .5f - size / 2f) - (size / 2f - radius));
-        return Create(size, size, circle ? Vector4.zero : new Vector4(10, 10, 10, 10), (x, y) =>
+        float Offset(int i) => Mathf.Abs(i + .5f - size / 2f) - (size / 2f - radius);
+        float dx = Offset(x), dy = Offset(y);
+        return radius - new Vector2(Mathf.Max(0, dx), Mathf.Max(0, dy)).magnitude
+            - Mathf.Min(0, Mathf.Max(dx, dy));
+    }
+
+    private static Sprite Shape(int size, float radius, float slice, float outline = 0) =>
+        Create(size, size, new Vector4(slice, slice, slice, slice), (x, y) =>
         {
-            float depth = radius - new Vector2(Distance(x), Distance(y)).magnitude;
+            float depth = Depth(x, y, size, radius);
             float alpha = Mathf.Clamp01(depth + .5f);
-            if (outline) alpha *= Mathf.Clamp01((circle ? 3 : 2) + .5f - depth);
+            if (outline > 0) alpha *= Mathf.Clamp01(outline + .5f - depth);
             return new Color(1, 1, 1, alpha);
         });
-    }
 
     private static Sprite Create(int w, int h, Vector4 border, System.Func<int, int, Color> pixel)
     {
@@ -129,6 +146,7 @@ internal static class UiSprites
     internal static void Dispose()
     {
         Assets.ReleaseAll();
+        _panel = _panelBorder = _shadow = _sheen = _gleam = null;
         _rect = _border = _circle = _ring = _gradient = null;
     }
 }
