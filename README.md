@@ -1,4 +1,4 @@
-# 背景工坊 · BazaarBackdrop 0.1.4
+# 背景工坊 · BazaarBackdrop 0.1.5
 
 为《The Bazaar》主菜单和英雄选择大厅设置本地背景。适用于 Windows 版游戏和 BepInEx 5，可与 BazaarPlusPlus 一起使用。
 
@@ -6,7 +6,7 @@
 
 1. 退出游戏。将压缩包里的 BepInEx 文件夹解压到游戏根目录，或把 BazaarBackdrop.dll 放入 BepInEx/plugins/BazaarBackdrop/。
 
-   完整安装包包含「月河夜影」「罗德岛光影」「星尘秘境」三款动态背景。仅安装 DLL 时需自行添加素材。
+   完整安装包包含「月河夜影」「罗德岛光影」「星尘秘境」三款动态背景。仅安装 DLL 时可从在线图库下载素材或自行添加。
 
    ```text
    BepInEx/
@@ -24,6 +24,12 @@
 点击「恢复原版」可切回游戏背景。WebP 需要 Windows 的 WebP 图像扩展。素材无法解码时会显示游戏原背景，详情见 BepInEx 日志。进入对局会停止播放并释放背景和缩略图资源。
 
 视频预览会缓存在 Windows 临时目录的 `BazaarBackdrop-thumbs` 文件夹中。清除缓存后，下次打开工坊时会重新生成预览。
+
+## 在线图库
+
+切换到「在线图库」即可浏览背景。「刷新」会重新获取图库。点击卡片流式下载到 `Backgrounds/`，卡片显示实时进度，再次点击可取消。下载完成后会校验大小和 SHA-256 并自动应用。已下载的背景可直接点击应用。关闭工坊或进入对局会取消下载。
+
+默认从 GitHub 的 `catalog-v1` 发布页读取 `backdrop-catalog.json`。如需更换图库，请在退出游戏后编辑 `BepInEx/config/BazaarBackdrop.json`，将 `CatalogUrl` 设为可信的 HTTPS 清单地址（不含账号、查询参数或片段）。无效地址会恢复默认值。
 
 ## Windows 在线更新
 

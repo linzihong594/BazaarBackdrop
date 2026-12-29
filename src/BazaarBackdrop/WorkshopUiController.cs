@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using BazaarBackdrop.Core;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -95,13 +96,36 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private string _updateMessage = "";
     private bool _reading, _legacy = true;
 
-    private sealed class Card(BackdropItem item, RawImage preview, PointerButton button, GameObject badge,
+    private enum GalleryTab { Local, Online }
+    private GalleryTab _tab = GalleryTab.Local;
+    private RectTransform _galleryRoot = null!;
+    private RectTransform? _gallery;
+    private CancellationTokenSource? _catalogCts, _downloadCts;
+    private OnlineBackdropItem[]? _onlineItems;
+    private Dictionary<OnlineBackdropItem, string> _installed = new();
+    private OnlineBackdropItem? _downloading, _failedDownload;
+    private DownloadProgress? _progress;
+
+    // Each transfer owns its mailbox so late callbacks cannot affect a reopened workshop.
+    private sealed class DownloadProgress
+    {
+        internal volatile int Percent;
+        internal volatile bool Dirty = true;
+        internal void Report(int value) { Percent = value; Dirty = true; }
+    }
+
+    private sealed record OnlineView(OnlineBackdropItem Item, Text Status, Text Action, RectTransform Bar);
+
+    private sealed class Card(string fileName, BackdropMediaKind kind, OnlineView? online, RawImage preview, PointerButton button, Image badge,
         GameObject glow, GameObject? play)
     {
-        internal readonly BackdropItem Item = item;
+        internal readonly string FileName = fileName;
+        internal readonly BackdropMediaKind Kind = kind;
+        internal readonly OnlineView? Online = online;
         internal readonly RawImage Preview = preview;
         internal readonly PointerButton Button = button;
-        internal readonly GameObject Badge = badge, Glow = glow;
+        internal readonly Image Badge = badge;
+        internal readonly GameObject Glow = glow;
         internal readonly GameObject? Play = play;
         internal bool Failed;
     }
@@ -151,6 +175,19 @@ internal sealed class WorkshopUiController : MonoBehaviour
     {
         if (_modal == null) return;
         _videoThumbs.Tick();
+        if (_progress is { Dirty: true } progress)
+        {
+            progress.Dirty = false;
+            int value = progress.Percent;
+            foreach (var card in _cards)
+            {
+                if (card.Online is not { } view || view.Item != _downloading) continue;
+                card.Badge.gameObject.SetActive(true);
+                view.Bar.gameObject.SetActive(true);
+                view.Status.text = $"下载中 {value}%";
+                view.Bar.anchorMax = new Vector2(value / 100f, 0);
+            }
+        }
         if (_legacy)
         {
             try { if (Input.GetKeyDown(KeyCode.Escape)) { Close(); return; } }
@@ -366,7 +403,8 @@ internal sealed class WorkshopUiController : MonoBehaviour
             layout.childForceExpandHeight = false;
             Header(content);
             Rule(content);
-            BuildGrid(content);
+            _galleryRoot = Rect(content, "GalleryRoot");
+            Size(_galleryRoot, 0, 314).flexibleHeight = 1;
             Rule(content);
             Controls(content);
 
@@ -378,8 +416,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
             _peekBar = pill.gameObject;
             _peekBar.SetActive(false);
             ShowUpdate();
-            Highlight();
-            Rebuild();
+            RefreshGallery();
         }
         catch (Exception e) { Close(); Plugin.Warn(e.ToString()); }
     }
@@ -412,6 +449,14 @@ internal sealed class WorkshopUiController : MonoBehaviour
         AutoPill(header, "Version", Slate, 24, 10, 12, out var verText, bold: true);
         verText.text = $"v{Plugin.PluginVersion}";
         verText.color = new Color(.84f, .87f, .92f, .90f);
+        var tabs = Segments(header, "GalleryTabs", 168, 34, 3);
+        void Tab(string name, GalleryTab tab)
+        {
+            var button = ActionButton(tabs, name, 78, () => SwitchTab(tab), height: 28, border: false, fontSize: 14);
+            _choices.Add((button, () => _tab == tab));
+        }
+        Tab("本地背景", GalleryTab.Local);
+        Tab("在线图库", GalleryTab.Online);
         var status = AutoPill(header, "UpdateStatus", Glass, 26, 12, 13, out _updateStatus);
         _updateStatus.color = Gold;
         Layer(status.transform, "Edge", new Color(.87f, .73f, .47f, .24f), UiSprites.RoundedBorder);
@@ -421,7 +466,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
         _updateTitle = _updateButton.GetComponentInChildren<Text>();
         ActionButton(header, "预览", 68, () => SetPeek(true));
         ActionButton(header, "打开目录", 100, Folder, true);
-        ActionButton(header, "刷新", 68, Open);
+        ActionButton(header, "刷新", 68, () => RefreshGallery(true));
         ActionButton(header, "恢复原版", 100, () => Change(c => c.SelectedFile = ""));
         ActionButton(header, "关闭", 68, Close);
     }
@@ -508,23 +553,165 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private const int Columns = 3, CardWidth = 380, CardHeight = 236, GlowPad = 10;
     private const int RowGap = 16, RowStep = CardHeight + RowGap, GridPadding = 32;
 
-    private void BuildGrid(Transform parent)
+    private void SwitchTab(GalleryTab tab)
     {
-        var gallery = Rect(parent, "Gallery");
-        Size(gallery, 0, 314).flexibleHeight = 1;
-        var items = BackdropLibrary.Scan(_plugin.Folder);
-        if (items.Count == 0)
-        {
-            var empty = gallery.gameObject.AddComponent<VerticalLayoutGroup>();
-            empty.childAlignment = TextAnchor.MiddleCenter;
-            empty.childControlWidth = empty.childControlHeight = true;
-            empty.childForceExpandWidth = empty.childForceExpandHeight = false;
-            empty.spacing = 12;
-            Label(gallery, "将 PNG、JPG、WebP 图片或 H.264 MP4 视频放入目录，然后点击「刷新」。", 15);
-            ActionButton(gallery, "打开目录", 104, Folder, true);
-            return;
-        }
+        if (_tab == tab) return;
+        _tab = tab;
+        RefreshGallery();
+    }
 
+    private void ClearGallery()
+    {
+        _catalogCts?.Cancel();
+        _catalogCts?.Dispose();
+        _catalogCts = null;
+        _videoThumbs.Cancel();
+        _reading = false;
+        _recent.Clear();
+        _cards.Clear();
+        _textures.ReleaseAll();
+        RemoveGallery();
+    }
+
+    private void RemoveGallery()
+    {
+        if (_gallery != null)
+        {
+            _gallery.gameObject.SetActive(false);
+            Destroy(_gallery.gameObject);
+            _gallery = null;
+        }
+    }
+
+    private RectTransform NewGallery()
+    {
+        RemoveGallery();
+        _gallery = Rect(_galleryRoot, "Gallery");
+        Stretch(_gallery);
+        return _gallery;
+    }
+
+    private void GalleryMessage(string message, string? action = null, Action? click = null)
+    {
+        var gallery = NewGallery();
+        var empty = gallery.gameObject.AddComponent<VerticalLayoutGroup>();
+        empty.childAlignment = TextAnchor.MiddleCenter;
+        empty.childControlWidth = empty.childControlHeight = true;
+        empty.childForceExpandWidth = empty.childForceExpandHeight = false;
+        empty.spacing = 12;
+        Label(gallery, message, 15);
+        if (action != null) ActionButton(gallery, action, 104, click!, true);
+    }
+
+    private async void RefreshGallery(bool reload = false)
+    {
+        ClearGallery();
+        _catalogCts = new();
+        var token = _catalogCts.Token;
+        try
+        {
+            if (_tab == GalleryTab.Local)
+            {
+                var items = BackdropLibrary.Scan(_plugin.Folder);
+                if (items.Count == 0)
+                    GalleryMessage("将 PNG、JPG、WebP 图片或 H.264 MP4 视频放入目录，然后点击「刷新」。", "打开目录", Folder);
+                else
+                {
+                    BuildGrid(NewGallery(), items.Count);
+                    foreach (var item in items) AddCard(item.FileName, item.Kind);
+                }
+            }
+            else
+            {
+                GalleryMessage("正在加载在线图库…");
+                Highlight();
+                Rebuild();
+                if (reload) _onlineItems = null;
+                var cached = _onlineItems;
+                string folder = _plugin.Folder, url = Config.CatalogUrl;
+                var result = await Task.Run(async () =>
+                {
+                    var items = cached ?? (await OnlineCatalogClient.FetchCatalogAsync(url, token)).Items;
+                    var installed = new Dictionary<OnlineBackdropItem, string>();
+                    foreach (var item in items)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (BackdropCatalog.FindInstalledFileName(folder, item) is string name)
+                            installed[item] = name;
+                    }
+                    return (items, installed);
+                }, token);
+                if (token.IsCancellationRequested) return;
+                _onlineItems = result.items;
+                _installed = result.installed;
+                if (_onlineItems.Length == 0) GalleryMessage("在线图库暂无背景");
+                else
+                {
+                    BuildGrid(NewGallery(), _onlineItems.Length);
+                    foreach (var item in _onlineItems) AddCard(item.FileName, item.Kind, item);
+                }
+            }
+            Highlight();
+            Rebuild();
+        }
+        catch (Exception e)
+        {
+            if (token.IsCancellationRequested) return;
+            Plugin.Warn(e.Message);
+            ClearGallery();
+            string reason = e is InvalidDataException ? "图库格式无效" :
+                e is OperationCanceledException ? "请求超时" : "请检查网络或图库地址";
+            GalleryMessage(_tab == GalleryTab.Online ? "无法连接在线图库 · " + reason : "无法读取背景目录",
+                "重试", () => RefreshGallery(true));
+            Rebuild();
+        }
+    }
+
+    private async void OnlineClicked(OnlineBackdropItem item)
+    {
+        if (_installed.TryGetValue(item, out var installed)) { Change(c => c.SelectedFile = installed); return; }
+        if (_downloading == item) { _downloadCts?.Cancel(); return; }
+        if (_downloadCts != null) return;
+
+        using var source = new CancellationTokenSource();
+        _downloadCts = source;
+        _downloading = item;
+        _failedDownload = null;
+        var progress = _progress = new DownloadProgress();
+        string folder = _plugin.Folder;
+        Highlight();
+        try
+        {
+            string saved = await Task.Run(() => OnlineCatalogClient.DownloadBackdropAsync(item, folder,
+                progress.Report, source.Token), source.Token);
+            if (source.IsCancellationRequested || _downloadCts != source) return;
+            _installed[item] = saved;
+            Change(c => c.SelectedFile = saved);
+            // A concurrent scan may have passed this file before it was moved.
+            if (_tab == GalleryTab.Local || _cards.Count == 0) RefreshGallery();
+        }
+        catch (Exception e)
+        {
+            if (!source.IsCancellationRequested && _downloadCts == source)
+            {
+                _failedDownload = item;
+                Plugin.Warn(e.Message);
+            }
+        }
+        finally
+        {
+            if (_downloadCts == source)
+            {
+                _downloadCts = null;
+                _downloading = null;
+                _progress = null;
+                Highlight();
+            }
+        }
+    }
+
+    private void BuildGrid(RectTransform gallery, int count)
+    {
         // Expand viewport horizontally by GlowPad so active card glow never clips
         // while Card 1 left edge and Card 3 right edge stay 0px flush with Header & Footer.
         var viewport = Box(gallery, "Viewport", Color.clear);
@@ -539,7 +726,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
         scroll.movementType = ScrollRect.MovementType.Clamped;
         scroll.scrollSensitivity = 42;
         scroll.viewport = viewport.rectTransform;
-        int rows = (items.Count + Columns - 1) / Columns;
+        int rows = (count + Columns - 1) / Columns;
         _content = Rect(viewport.transform, "Cards", 0, 2 * GridPadding + rows * RowStep - RowGap);
         _content.anchorMin = Vector2.up;
         _content.anchorMax = Vector2.one;
@@ -552,7 +739,6 @@ internal sealed class WorkshopUiController : MonoBehaviour
         grid.childAlignment = TextAnchor.UpperCenter;
         grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
         grid.constraintCount = Columns;
-        foreach (var item in items) AddCard(item);
         if (rows > 1)
         {
             var track = Box(gallery, "Scroll", Slate);
@@ -572,7 +758,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
         }
     }
 
-    private void AddCard(BackdropItem item)
+    private void AddCard(string fileName, BackdropMediaKind kind, OnlineBackdropItem? online = null)
     {
         var frame = Rect(_content, "Card");
         var glow = Layer(frame, "Glow", new Color(.95f, .77f, .42f, .24f), UiSprites.SoftShadow, -GlowPad);
@@ -584,34 +770,58 @@ internal sealed class WorkshopUiController : MonoBehaviour
         preview.raycastTarget = false;
         preview.enabled = false;
         GameObject? play = null;
-        if (item.Kind == BackdropMediaKind.Video)
+        if (kind == BackdropMediaKind.Video)
         {
             play = Rect(body.transform, "Play", 32, 32).gameObject;
             var art = play.AddComponent<WorkshopArt>();
             art.raycastTarget = false;
             art.Play = true;
         }
-        var format = Path.GetExtension(item.FileName).Substring(1).ToUpperInvariant();
-        var type = Box(body.transform, "Format", Glass, UiSprites.RoundedRect, 52, 24);
+        var format = Path.GetExtension(fileName).Substring(1).ToUpperInvariant();
+        if (format == "JPEG") format = "JPG";
+        if (online != null) format += " · " + BackdropCatalog.FormatFileSize(online.Size);
+        var type = Box(body.transform, "Format", Glass, UiSprites.RoundedRect, online == null ? 52 : 102, 24);
         Pin(type.rectTransform, Vector2.one, new Vector2(-12, -12));
-        Label(type.transform, format == "JPEG" ? "JPG" : format, 12, bold: true).color = Gold;
-        var badge = Box(body.transform, "Active", new Color(.34f, .21f, .09f, .94f), UiSprites.RoundedRect, 64, 24);
+        Label(type.transform, format, 12, bold: true).color = Gold;
+        var badge = Box(body.transform, "Active", new Color(.34f, .21f, .09f, .94f), UiSprites.RoundedRect, online == null ? 64 : 96, 24);
         Pin(badge.rectTransform, Vector2.up, new Vector2(12, -12));
-        Label(badge.transform, "使用中", 12, bold: true).color = Gold;
+        var status = Label(badge.transform, "使用中", 12, bold: true);
+        status.color = Gold;
         var gradient = Box(body.transform, "Gradient", Color.white, UiSprites.BottomGradient, 0, 60).rectTransform;
         gradient.anchorMin = Vector2.zero;
         gradient.anchorMax = Vector2.right;
         gradient.pivot = new Vector2(.5f, 0);
         gradient.anchoredPosition = Vector2.zero;
-        var title = Label(body.transform, BackdropLibrary.DisplayName(item.FileName, 24), 15, TextAnchor.MiddleLeft, lift: false);
+        string full = online?.Title.Replace('\r', ' ').Replace('\n', ' ') ?? BackdropLibrary.DisplayName(fileName, 24);
+        var title = Label(body.transform, full, 15, TextAnchor.MiddleLeft, lift: false);
         var caption = title.rectTransform;
         caption.anchorMin = caption.pivot = Vector2.zero;
         caption.anchorMax = Vector2.right;
         caption.offsetMin = new Vector2(14, 12);
         caption.offsetMax = new Vector2(-14, 38);
+        OnlineView? view = null;
+        if (online != null)
+        {
+            caption.offsetMax = new Vector2(-104, 38);
+            for (int n = full.Length - 1; n > 0 && title.preferredWidth > CardWidth - 118; n--)
+                if (!char.IsLowSurrogate(full[n])) title.text = full.Substring(0, n) + "…";
+            var action = Label(body.transform, "", 12, TextAnchor.MiddleRight, lift: false);
+            action.color = new Color(.88f, .76f, .54f);
+            Pin(action.rectTransform, Vector2.right, new Vector2(-14, 12));
+            action.rectTransform.sizeDelta = new Vector2(88, 26);
+            var bar = Box(body.transform, "Progress", Gold, UiSprites.DividerLine, 0, 3).rectTransform;
+            Pin(bar, Vector2.zero, Vector2.zero);
+            badge.gameObject.SetActive(false);
+            bar.gameObject.SetActive(false);
+            view = new(online, status, action, bar);
+        }
         var edge = Layer(frame, "Edge", Color.white, UiSprites.RoundedBorder);
-        var button = Click(body, () => Change(c => c.SelectedFile = item.FileName), edge);
-        _cards.Add(new(item, preview, button, badge.gameObject, glow.gameObject, play));
+        var button = Click(body, () =>
+        {
+            if (online != null) OnlineClicked(online);
+            else Change(c => c.SelectedFile = fileName);
+        }, edge);
+        _cards.Add(new(fileName, kind, view, preview, button, badge, glow.gameObject, play));
     }
 
     // One pending decode at a time. Keep the current rows and a small look-ahead hot.
@@ -628,21 +838,29 @@ internal sealed class WorkshopUiController : MonoBehaviour
         }
         if (next == null) return;
         _reading = true;
-        var token = _session!.Token;
+        var token = _catalogCts!.Token;
         try
         {
-            var item = next.Item;
-            var path = BackdropLibrary.ResolveSafeFile(_plugin.Folder, item.FileName)
-                ?? throw new FileNotFoundException(item.FileName);
-            if (item.Kind == BackdropMediaKind.Video)
+            if (next.Online is { } view)
+            {
+                if (view.Item.ThumbnailUrl.Length == 0) { Publish(next, null, token); return; }
+                var data = await OnlineCatalogClient.FetchThumbnailBytesAsync(view.Item.ThumbnailUrl, token);
+                if (token.IsCancellationRequested) return;
+                bool webp = data.Length >= 12 && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P';
+                Publish(next, MediaDecoder.CreateThumbnailTexture(data, webp, 480, 270, view.Item.Title, _textures), token);
+                return;
+            }
+            var path = BackdropLibrary.ResolveSafeFile(_plugin.Folder, next.FileName)
+                ?? throw new FileNotFoundException(next.FileName);
+            if (next.Kind == BackdropMediaKind.Video)
             {
                 _videoThumbs.Capture(path, token, texture => Publish(next, texture, token));
                 return;
             }
             var bytes = await MediaDecoder.ReadBytesAsync(path, token);
             if (token.IsCancellationRequested) return;
-            Publish(next, MediaDecoder.CreateThumbnailTexture(bytes, item.Kind == BackdropMediaKind.WebP,
-                480, 270, item.FileName, _textures), token);
+            Publish(next, MediaDecoder.CreateThumbnailTexture(bytes, next.Kind == BackdropMediaKind.WebP,
+                480, 270, next.FileName, _textures), token);
         }
         catch (Exception e)
         {
@@ -682,13 +900,13 @@ internal sealed class WorkshopUiController : MonoBehaviour
         _recent.AddFirst(card);
     }
 
-    private static RectTransform Segments(Transform parent, string name, float width)
+    private static RectTransform Segments(Transform parent, string name, float width, int height = 40, int padding = 4)
     {
         var box = Box(parent, name, Glass).rectTransform;
-        Size(box, width, 40);
+        Size(box, width, height);
         Layer(box, "Edge", Edge, UiSprites.RoundedBorder);
-        var row = Row(box, 4);
-        row.padding = new RectOffset(4, 4, 4, 4);
+        var row = Row(box, padding);
+        row.padding = new RectOffset(padding, padding, padding, padding);
         row.childAlignment = TextAnchor.MiddleCenter;
         return box;
     }
@@ -764,9 +982,26 @@ internal sealed class WorkshopUiController : MonoBehaviour
     {
         foreach (var card in _cards)
         {
-            bool active = card.Item.FileName == Config.SelectedFile;
+            bool active = card.FileName == Config.SelectedFile;
+            if (card.Online is { } view)
+            {
+                bool installed = _installed.TryGetValue(view.Item, out var name);
+                active = installed && name == Config.SelectedFile;
+                bool downloading = !installed && view.Item == _downloading;
+                card.Badge.color = active ? new Color(.34f, .21f, .09f, .94f) :
+                    downloading ? new Color(.48f, .26f, .04f, .94f) : new Color(.06f, .30f, .30f, .94f);
+                if (downloading) _progress!.Dirty = true;
+                else
+                {
+                    card.Badge.gameObject.SetActive(installed);
+                    view.Bar.gameObject.SetActive(false);
+                    view.Status.text = active ? "使用中" : "已下载";
+                }
+                view.Action.text = active ? "当前使用" : installed ? "点击应用" : downloading ? "点击取消" :
+                    view.Item == _failedDownload ? "失败 · 点击重试" : "点击下载";
+            }
+            else card.Badge.gameObject.SetActive(active);
             card.Glow.SetActive(active);
-            card.Badge.SetActive(active);
             card.Button.NormalColor = active ? new Color(.95f, .77f, .42f) : Edge;
             card.Button.HoverColor = active ? new Color(1, .92f, .65f) : new Color(.87f, .73f, .47f, .8f);
             card.Button.PressedColor = Bronze;
@@ -785,7 +1020,14 @@ internal sealed class WorkshopUiController : MonoBehaviour
 
     private void Close()
     {
-        _videoThumbs.Cancel();
+        ClearGallery();
+        _downloadCts?.Cancel();
+        _downloadCts = null;
+        _downloading = _failedDownload = null;
+        _progress = null;
+        _onlineItems = null;
+        _installed.Clear();
+        _tab = GalleryTab.Local;
         if (_updateState is UpdateState.Checking or UpdateState.Downloading)
         {
             _updateState = UpdateState.Idle;
@@ -794,13 +1036,9 @@ internal sealed class WorkshopUiController : MonoBehaviour
         _session?.Cancel();
         _session?.Dispose();
         _session = null;
-        _reading = false;
         if (_modal != null) { _modal.SetActive(false); Destroy(_modal); }
         _modal = null;
-        _recent.Clear();
-        _cards.Clear();
         _choices.Clear();
-        _textures.ReleaseAll();
         if (_font != null) Destroy(_font);
         _font = null!;
     }

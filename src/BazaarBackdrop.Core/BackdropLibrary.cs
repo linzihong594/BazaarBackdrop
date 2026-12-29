@@ -20,7 +20,7 @@ public static class BackdropLibrary
         return name.Substring(0, end) + "…";
     }
 
-    private static BackdropMediaKind? Kind(string name) => Path.GetExtension(name).ToLowerInvariant() switch
+    internal static BackdropMediaKind? Kind(string name) => Path.GetExtension(name).ToLowerInvariant() switch
     {
         ".png" or ".jpg" or ".jpeg" => BackdropMediaKind.Image,
         ".webp" => BackdropMediaKind.WebP,

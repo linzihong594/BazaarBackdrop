@@ -343,3 +343,139 @@ public sealed class UpdaterTests
         Assert.True(script.IndexOf("Get-Process", StringComparison.Ordinal) < script.IndexOf("Get-FileHash", StringComparison.Ordinal));
     }
 }
+
+public sealed class CatalogTests
+{
+    private static readonly string Sha = new('A', 64);
+    private static readonly string Entry = $$"""
+        {"id":"moon-1","title":"  月河  ","fileName":"Moon.MP4","size":1024,
+         "sha256":"{{Sha}}","url":"https://example.org/moon?key=abc","thumbnailUrl":""}
+        """;
+
+    private static string Catalog(string entry) => "{\"schemaVersion\":1,\"items\":[" + entry + "]}";
+    private static OnlineBackdropItem Parse(string entry) =>
+        Assert.Single(BackdropCatalog.ParseCatalog(Catalog(entry)).Items);
+
+    [Fact]
+    public void ValidCatalog()
+    {
+        var item = Parse(Entry);
+        Assert.Equal("月河", item.Title);
+        Assert.Equal(Sha.ToLowerInvariant(), item.Sha256);
+        Assert.Equal(BackdropMediaKind.Video, item.Kind);
+        Assert.Equal((0, 0, 0), (item.Width, item.Height, item.DurationSeconds));
+        var full = Entry.Replace("Moon.MP4", "sky.WeBp").Replace("1024", "125829120")
+            .Replace("\"thumbnailUrl\":\"\"", """
+                "kind":"webp","width":7680,"height":4320,"durationSeconds":600,
+                "thumbnailUrl":"https://example.org/preview.png"
+                """);
+        Assert.Equal(BackdropMediaKind.WebP, Parse(full).Kind);
+        Assert.Equal(BackdropMediaKind.Image, Parse(Entry.Replace("Moon.MP4", "photo.JPEG")).Kind);
+        Assert.Equal("2020-01-01T00:00:00Z", Parse(Entry.Replace("  月河  ", "2020-01-01T00:00:00Z")).Title);
+        Assert.Empty(BackdropCatalog.ParseCatalog(Catalog("")).Items);
+    }
+
+    [Fact]
+    public void RejectsMalformedCatalogs()
+    {
+        var entries = Enumerable.Range(0, 201).Select(i => Entry.Replace("moon-1", $"id{i}")).ToArray();
+        Assert.Equal(200, BackdropCatalog.ParseCatalog(Catalog(string.Join(",", entries.Take(200)))).Items.Length);
+        foreach (string json in new[] { "", "{", "[]", "{}", Catalog("null"), Catalog("") + "{}",
+            Catalog("").Replace(":1", ":2"), Catalog("").Replace("[]", "{}"),
+            Catalog(Entry + "," + Entry), Catalog(Entry.Replace("\"size\"", "\"size\":1024,\"size\"")),
+            Catalog(string.Join(",", entries)) })
+            Assert.Throws<InvalidDataException>(() => BackdropCatalog.ParseCatalog(json));
+    }
+
+    [Theory]
+    [InlineData("moon-1", "_moon")]
+    [InlineData("moon-1", "Moon")]
+    [InlineData("moon-1", "moon\\n")]
+    [InlineData("月河", "  ")]
+    [InlineData("月河", "12345678901234567890123456789012345678901")]
+    [InlineData("Moon.MP4", "../mine.mp4")]
+    [InlineData("Moon.MP4", "dir\\\\mine.mp4")]
+    [InlineData("Moon.MP4", "C:mine.mp4")]
+    [InlineData("Moon.MP4", "bad?.mp4")]
+    [InlineData("Moon.MP4", "mine.exe")]
+    [InlineData("1024", "1023")]
+    [InlineData("1024", "125829121")]
+    [InlineData("1024", "1024.0")]
+    [InlineData("1024", "9999999999999999999999999999")]
+    [InlineData("1024", "1024,\"width\":7681")]
+    [InlineData("1024", "1024,\"height\":-1")]
+    [InlineData("1024", "1024,\"durationSeconds\":601")]
+    [InlineData("1024", "1024,\"kind\":\"image\"")]
+    [InlineData("AAAA", "XYZ1")]
+    [InlineData("AAAA", "A")]
+    [InlineData("https://", "http://")]
+    [InlineData("https://", "https://user:pass@")]
+    [InlineData("key=abc", "key=abc#frag")]
+    [InlineData("\"thumbnailUrl\":\"\"", "\"thumbnailUrl\":\"http://example.org/a\"")]
+    public void RejectsBadFields(string original, string replacement) =>
+        Assert.Throws<InvalidDataException>(() => Parse(Entry.Replace(original, replacement)));
+
+    [Theory]
+    [InlineData(0, "0 B")]
+    [InlineData(1024, "1 KB")]
+    [InlineData(839680, "820 KB")]
+    [InlineData(5138022, "4.9 MB")]
+    [InlineData(125829120, "120 MB")]
+    public void FormatsBinarySize(long size, string expected) =>
+        Assert.Equal(expected, BackdropCatalog.FormatFileSize(size));
+
+    [Fact]
+    public void MatchesOnlyByLengthAndHashAndPreservesConflicts()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            byte[] bytes = new byte[1024];
+            var item = Parse(Entry) with
+            {
+                Sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant()
+            };
+            string primary = Path.Combine(root.FullName, item.FileName);
+            const string alternate = "Moon-moon-1.MP4";
+            string? Installed() => BackdropCatalog.FindInstalledFileName(root.FullName, item);
+            string Target() => BackdropCatalog.ResolveDownloadTargetFileName(root.FullName, item);
+            Assert.Null(Installed());
+            Assert.Equal(item.FileName, Target());
+            File.WriteAllText(primary, "mine");
+            Assert.Null(Installed());
+            Assert.Equal(alternate, Target());
+            Assert.Equal("mine", File.ReadAllText(primary));
+            var other = new byte[1024];
+            other[0] = 1;
+            File.WriteAllBytes(primary, other);
+            Assert.Null(Installed());
+            Assert.Equal(alternate, Target());
+            File.WriteAllBytes(Path.Combine(root.FullName, Target()), bytes);
+            Assert.Equal(alternate, Installed());
+            Assert.Equal(other, File.ReadAllBytes(primary));
+            File.WriteAllBytes(primary, bytes);
+            Assert.Equal(item.FileName, Target());
+            Assert.Equal(item.FileName, Installed());
+            Assert.Throws<InvalidDataException>(() => BackdropCatalog.ResolveDownloadTargetFileName(
+                root.FullName, item with { Id = "../escape" }));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public void CatalogUrlClonesAndNormalizes()
+    {
+        var config = new BackdropConfig();
+        Assert.Equal(BackdropConfig.DefaultCatalogUrl, config.CatalogUrl);
+        config.CatalogUrl = "https://example.org/catalog.json";
+        var copy = config.Clone();
+        copy.Normalize();
+        Assert.Equal(config.CatalogUrl, copy.CatalogUrl);
+        foreach (var invalid in new[] { "", "http://example.org", "https://user@example.org", "https://example.org/?q" })
+        {
+            copy.CatalogUrl = invalid;
+            copy.Normalize();
+            Assert.Equal(BackdropConfig.DefaultCatalogUrl, copy.CatalogUrl);
+        }
+    }
+}

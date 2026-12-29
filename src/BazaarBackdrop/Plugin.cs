@@ -11,7 +11,7 @@ namespace BazaarBackdrop;
 [BepInPlugin("bazaar.backdrop.workshop", "背景工坊", Plugin.PluginVersion)]
 public sealed class Plugin : BaseUnityPlugin
 {
-    public const string PluginVersion = "0.1.4";
+    public const string PluginVersion = "0.1.5";
     internal static WorkshopUiController? WorkshopUi { get; private set; }
     internal string PluginDllPath => Info.Location;
     private static Plugin? _instance;
