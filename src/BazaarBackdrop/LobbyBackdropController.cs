@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using BazaarBackdrop.Core;
@@ -23,6 +24,14 @@ internal sealed class LobbyBackdropController : MonoBehaviour
     private string? _selection;
     private float _next;
     private bool _ready, _video;
+    private readonly Stopwatch _prepareWatch = new();
+    private double _prepareElapsedMs, _lastReleaseElapsedMs, _videoFps, _videoDurationSeconds;
+    private int _sourceWidth, _sourceHeight, _renderWidth, _renderHeight;
+    private long _fileSizeBytes;
+    private BackdropMediaKind? _mediaKind;
+    private string _lastError = "";
+
+    internal double LastReleaseElapsedMs => _lastReleaseElapsedMs;
 
     internal void Init(Plugin plugin)
     {
@@ -108,6 +117,10 @@ internal sealed class LobbyBackdropController : MonoBehaviour
             if (path == null) throw new FileNotFoundException($"背景不可用: {_selection}");
             string extension = Path.GetExtension(path).ToLowerInvariant();
             _video = extension == ".mp4";
+            _mediaKind = _video ? BackdropMediaKind.Video : extension == ".webp" ? BackdropMediaKind.WebP : BackdropMediaKind.Image;
+            try { _fileSizeBytes = new FileInfo(path).Length; }
+            catch (Exception) { _fileSizeBytes = 0; }
+            _prepareWatch.Restart();
             if (_video)
             {
                 if (_player == null)
@@ -134,6 +147,11 @@ internal sealed class LobbyBackdropController : MonoBehaviour
             if (token.IsCancellationRequested) return;
             var texture = MediaDecoder.LoadImageTexture(bytes, _selection, extension == ".webp", _assets);
             if (texture == null) { Release(); return; }
+            _prepareWatch.Stop();
+            _prepareElapsedMs = _prepareWatch.Elapsed.TotalMilliseconds;
+            _sourceWidth = _renderWidth = texture.width;
+            _sourceHeight = _renderHeight = texture.height;
+            _lastError = "";
             _image.texture = texture;
             if (_ready) Layout();
         }
@@ -156,6 +174,15 @@ internal sealed class LobbyBackdropController : MonoBehaviour
             if (!rt.Create()) throw new InvalidOperationException("视频纹理创建失败");
             player.targetTexture = rt;
             _image.texture = rt;
+            _prepareWatch.Stop();
+            _prepareElapsedMs = _prepareWatch.Elapsed.TotalMilliseconds;
+            _sourceWidth = (int)player.width;
+            _sourceHeight = (int)player.height;
+            _renderWidth = w;
+            _renderHeight = h;
+            _videoFps = player.frameRate;
+            _videoDurationSeconds = player.length;
+            _lastError = "";
             player.Play();
             if (_ready) Layout();
         }
@@ -183,14 +210,51 @@ internal sealed class LobbyBackdropController : MonoBehaviour
     private void Error(VideoPlayer player, string message) => Fail(message);
     private void Fail(string message)
     {
-        Plugin.Warn(message);
+        _lastError = message ?? "";
+        _prepareWatch.Stop();
+        Plugin.Warn(_lastError);
         Release();
+    }
+
+    internal BackdropRuntimeSnapshot CaptureStats(long thumbnailGpuBytes)
+    {
+        var cfg = _plugin.Settings;
+        bool hasTexture = _image != null && _image.texture != null;
+        bool hasPlayer = _player != null;
+        bool isPlaying = hasPlayer && _player!.isPlaying;
+        bool isPrepared = hasPlayer && _player!.isPrepared;
+        return new BackdropRuntimeSnapshot(
+            SelectedFile: cfg.SelectedFile,
+            MediaKind: _mediaKind,
+            IsActive: hasTexture,
+            IsVideo: _video,
+            IsPlaying: isPlaying,
+            IsPrepared: isPrepared,
+            SourceWidth: _sourceWidth,
+            SourceHeight: _sourceHeight,
+            RenderWidth: _renderWidth,
+            RenderHeight: _renderHeight,
+            MaxVideoWidth: cfg.MaxVideoWidth,
+            MaxVideoHeight: cfg.MaxVideoHeight,
+            VideoFps: _videoFps,
+            VideoDurationSeconds: _videoDurationSeconds,
+            FileSizeBytes: _fileSizeBytes,
+            PrepareElapsedMs: _prepareElapsedMs,
+            LastReleaseElapsedMs: _lastReleaseElapsedMs,
+            BackdropGpuBytes: _assets.EstimatedGpuBytes,
+            ThumbnailGpuBytes: thumbnailGpuBytes,
+            LastError: _lastError);
     }
 
     private void Release()
     {
         _selection = null;
         _video = false;
+        _mediaKind = null;
+        _sourceWidth = _sourceHeight = _renderWidth = _renderHeight = 0;
+        _videoFps = _videoDurationSeconds = _prepareElapsedMs = 0;
+        _fileSizeBytes = 0;
+        _prepareWatch.Reset();
         _read?.Cancel();
         _read?.Dispose();
         _read = null;
@@ -222,7 +286,10 @@ internal sealed class LobbyBackdropController : MonoBehaviour
     {
         enabled = false;
         _ready = false;
+        var watch = Stopwatch.StartNew();
         Release();
+        watch.Stop();
+        _lastReleaseElapsedMs = watch.Elapsed.TotalMilliseconds;
     }
 
     private void OnDestroy() => Release();

@@ -32,7 +32,7 @@ shutil.copyfile(sys.argv[1], dll)
 manifest = {
     "schemaVersion": 1, "version": version, "file": dll.name,
     "size": dll.stat().st_size, "sha256": hashlib.sha256(dll.read_bytes()).hexdigest(),
-    "notes": "降低图库滚轮步进与惯性阻尼，滑动更跟手；在线图库新增 4 套明日方舟风格动态背景。"
+    "notes": "新增 4K 性能诊断面板、可选左上角悬浮帧率/显存监控条、大厅与对局对比，以及一键复制/导出诊断报告。"
 }
 feed = archive.parent / "backdrop-update.json"
 feed.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -1,4 +1,4 @@
-# 背景工坊 · BazaarBackdrop 0.1.6
+# 背景工坊 · BazaarBackdrop 0.1.7
 
 为《The Bazaar》主菜单和英雄选择大厅设置本地背景。适用于 Windows 版游戏和 BepInEx 5，可与 BazaarPlusPlus 一起使用。
 
@@ -30,6 +30,14 @@
 切换到「在线图库」即可浏览背景。「刷新」会重新获取图库。点击卡片流式下载到 `Backgrounds/`，卡片显示实时进度，再次点击可取消。下载完成后会校验大小和 SHA-256 并自动应用。已下载的背景可直接点击应用。关闭工坊或进入对局会取消下载。
 
 默认从 GitHub 的 `catalog-v1` 发布页读取 `backdrop-catalog.json`。如需更换图库，请在退出游戏后编辑 `BepInEx/config/BazaarBackdrop.json`，将 `CatalogUrl` 设为可信的 HTTPS 清单地址（不含账号、查询参数或片段）。无效地址会恢复默认值。
+
+## 性能诊断
+
+切换到「性能诊断」可查看当前大厅的实时 FPS、平均 FPS、1% Low、最大帧耗时、卡顿帧（>33ms / >50ms）、源视频分辨率与自动降采样状态、插件背景与缩略图显存、进程内存，以及进入对局后的显存释放校验。
+
+- 点击「悬浮监控：开/关」可在左上角显示轻量半透明监控条（不拦截点击、不干扰游戏按钮），方便在切换 4K 动态背景与「恢复原版」或进入对局时实时对比。
+- 点击「重置采样」可清空采样窗口，用于干净的 A/B 对比。
+- 点击「复制摘要」或「导出报告」可将无敏感路径的纯文本诊断报告复制到剪贴板，或保存到 `BepInEx/plugins/BazaarBackdrop/BazaarBackdrop-perf-*.txt`。
 
 ## Windows 在线更新
 

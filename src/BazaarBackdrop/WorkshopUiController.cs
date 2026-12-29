@@ -81,7 +81,9 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private readonly List<Card> _cards = new();
     private readonly List<(PointerButton Button, Func<bool> Active)> _choices = new();
     private Plugin _plugin = null!;
+    private PerfMonitor _perf = null!;
     private BackdropConfig Config => _plugin.Settings;
+    internal long ThumbnailGpuBytes => _textures.EstimatedGpuBytes;
     private CanvasGroup _motion = null!;
     private RectTransform _canvas = null!, _panel = null!, _content = null!;
     private GameObject? _modal;
@@ -96,7 +98,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private string _updateMessage = "";
     private bool _reading, _legacy = true;
 
-    private enum GalleryTab { Local, Online }
+    private enum GalleryTab { Local, Online, Diagnostics }
     private GalleryTab _tab = GalleryTab.Local;
     private RectTransform _galleryRoot = null!;
     private RectTransform? _gallery;
@@ -105,6 +107,13 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private Dictionary<OnlineBackdropItem, string> _installed = new();
     private OnlineBackdropItem? _downloading, _failedDownload;
     private DownloadProgress? _progress;
+
+    private const float DiagRefreshInterval = 0.5f;
+    private float _nextDiagAt;
+    private Text? _diagStatus, _diagFpsBody, _diagDecodeBody, _diagMemBody, _diagAdvice, _diagOverlayLabel;
+    private PointerButton? _diagOverlayButton;
+    private string _diagFeedback = "";
+    private float _diagFeedbackUntil;
 
     // Each transfer owns its mailbox so late callbacks cannot affect a reopened workshop.
     private sealed class DownloadProgress
@@ -130,10 +139,11 @@ internal sealed class WorkshopUiController : MonoBehaviour
         internal bool Failed;
     }
 
-    internal void Init(Plugin plugin)
+    internal void Init(Plugin plugin, PerfMonitor perf)
     {
         enabled = false;
         _plugin = plugin;
+        _perf = perf;
         _canvas = Rect(transform, "BazaarBackdrop_UI");
         var canvas = _canvas.gameObject.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
@@ -192,6 +202,15 @@ internal sealed class WorkshopUiController : MonoBehaviour
         {
             try { if (Input.GetKeyDown(KeyCode.Escape)) { Close(); return; } }
             catch (Exception) { _legacy = false; }
+        }
+        if (_panel.gameObject.activeSelf && _tab == GalleryTab.Diagnostics)
+        {
+            if (Time.unscaledTime >= _nextDiagAt)
+            {
+                _nextDiagAt = Time.unscaledTime + DiagRefreshInterval;
+                RefreshDiagnosticsView();
+            }
+            return;
         }
         if (_panel.gameObject.activeSelf && !_reading && _cards.Count > 0) LoadVisible();
     }
@@ -440,35 +459,36 @@ internal sealed class WorkshopUiController : MonoBehaviour
     {
         var header = Rect(parent, "Header");
         Size(header, 0, 46);
-        Row(header, 10);
+        Row(header, 8);
         // Wrap title in a fixed box so the nested Label's optical lift isn't overwritten by Row.
         var titleWrap = Rect(header, "TitleWrap");
-        Size(titleWrap, 104, 38);
+        Size(titleWrap, 102, 38);
         var title = Label(titleWrap, "背景工坊", 24, TextAnchor.MiddleLeft, true);
         title.color = new Color32(240, 200, 124, 255);
         AutoPill(header, "Version", Slate, 24, 10, 12, out var verText, bold: true);
         verText.text = $"v{Plugin.PluginVersion}";
         verText.color = new Color(.84f, .87f, .92f, .90f);
-        var tabs = Segments(header, "GalleryTabs", 168, 34, 3);
+        var tabs = Segments(header, "GalleryTabs", 234, 34, 3);
         void Tab(string name, GalleryTab tab)
         {
-            var button = ActionButton(tabs, name, 78, () => SwitchTab(tab), height: 28, border: false, fontSize: 14);
+            var button = ActionButton(tabs, name, 74, () => SwitchTab(tab), height: 28, border: false, fontSize: 13);
             _choices.Add((button, () => _tab == tab));
         }
         Tab("本地背景", GalleryTab.Local);
         Tab("在线图库", GalleryTab.Online);
+        Tab("性能诊断", GalleryTab.Diagnostics);
         var status = AutoPill(header, "UpdateStatus", Glass, 26, 12, 13, out _updateStatus);
         _updateStatus.color = Gold;
         Layer(status.transform, "Edge", new Color(.87f, .73f, .47f, .24f), UiSprites.RoundedBorder);
         status.gameObject.SetActive(_updateMessage.Length > 0);
-        Spacer(header, 12);
-        _updateButton = ActionButton(header, "检查更新", 108, UpdateClicked);
+        Spacer(header, 8);
+        _updateButton = ActionButton(header, "检查更新", 102, UpdateClicked, fontSize: 14);
         _updateTitle = _updateButton.GetComponentInChildren<Text>();
-        ActionButton(header, "预览", 68, () => SetPeek(true));
-        ActionButton(header, "打开目录", 100, Folder, true);
-        ActionButton(header, "刷新", 68, () => RefreshGallery(true));
-        ActionButton(header, "恢复原版", 100, () => Change(c => c.SelectedFile = ""));
-        ActionButton(header, "关闭", 68, Close);
+        ActionButton(header, "预览", 60, () => SetPeek(true), fontSize: 14);
+        ActionButton(header, "打开目录", 90, Folder, true, fontSize: 14);
+        ActionButton(header, "刷新", 58, () => RefreshGallery(true), fontSize: 14);
+        ActionButton(header, "恢复原版", 90, () => Change(c => c.SelectedFile = ""), fontSize: 14);
+        ActionButton(header, "关闭", 58, Close, fontSize: 14);
     }
 
     private void ShowUpdate()
@@ -570,6 +590,8 @@ internal sealed class WorkshopUiController : MonoBehaviour
         _recent.Clear();
         _cards.Clear();
         _textures.ReleaseAll();
+        _diagStatus = _diagFpsBody = _diagDecodeBody = _diagMemBody = _diagAdvice = _diagOverlayLabel = null;
+        _diagOverlayButton = null;
         RemoveGallery();
     }
 
@@ -605,6 +627,20 @@ internal sealed class WorkshopUiController : MonoBehaviour
 
     private async void RefreshGallery(bool reload = false)
     {
+        if (_tab == GalleryTab.Diagnostics)
+        {
+            if (_diagFpsBody == null)
+            {
+                ClearGallery();
+                BuildDiagnosticsView(NewGallery());
+            }
+            _nextDiagAt = Time.unscaledTime + DiagRefreshInterval;
+            if (reload) SetDiagFeedback("已刷新诊断数据");
+            RefreshDiagnosticsView();
+            Highlight();
+            Rebuild();
+            return;
+        }
         ClearGallery();
         _catalogCts = new();
         var token = _catalogCts.Token;
@@ -665,6 +701,211 @@ internal sealed class WorkshopUiController : MonoBehaviour
                 "重试", () => RefreshGallery(true));
             Rebuild();
         }
+    }
+
+    private void SetDiagFeedback(string message, float seconds = 2.6f)
+    {
+        _diagFeedback = message;
+        _diagFeedbackUntil = Time.unscaledTime + seconds;
+        if (_diagStatus != null) _diagStatus.text = message;
+    }
+
+    private void BuildDiagnosticsView(RectTransform gallery)
+    {
+        var layout = gallery.gameObject.AddComponent<VerticalLayoutGroup>();
+        layout.spacing = 12;
+        layout.childAlignment = TextAnchor.UpperCenter;
+        layout.childControlWidth = layout.childControlHeight = true;
+        layout.childForceExpandWidth = true;
+        layout.childForceExpandHeight = false;
+
+        // Row 1 (36px): Status + 4 action PointerButtons
+        var topRow = Rect(gallery, "DiagActions");
+        Size(topRow, 0, 36);
+        Row(topRow, 10);
+        var statusWrap = Rect(topRow, "DiagStatusWrap");
+        var statusEl = Size(statusWrap, 240, 36);
+        statusEl.flexibleWidth = 1;
+        _diagStatus = Label(statusWrap, "", 13, TextAnchor.MiddleLeft);
+        _diagStatus.color = new Color(.84f, .87f, .92f, .92f);
+
+        _diagOverlayButton = ActionButton(topRow, Config.ShowPerfOverlay ? "悬浮监控：开" : "悬浮监控：关",
+            128, () =>
+            {
+                Change(c => c.ShowPerfOverlay = !c.ShowPerfOverlay);
+                _perf.SyncOverlay();
+                SetDiagFeedback(Config.ShowPerfOverlay ? "已开启左上角悬浮监控" : "已关闭悬浮监控");
+                RefreshDiagnosticsView();
+            }, accent: Config.ShowPerfOverlay, height: 34, fontSize: 13);
+        _diagOverlayLabel = _diagOverlayButton.GetComponentInChildren<Text>();
+
+        ActionButton(topRow, "重置采样", 86, () =>
+        {
+            _perf.ResetSamples();
+            SetDiagFeedback("已重置采样窗口，可开始 A/B 对比");
+            RefreshDiagnosticsView();
+        }, height: 34, fontSize: 13);
+
+        ActionButton(topRow, "复制摘要", 86, () =>
+        {
+            try
+            {
+                GUIUtility.systemCopyBuffer = _perf.BuildReportText();
+                SetDiagFeedback("已复制诊断摘要到剪贴板");
+            }
+            catch (Exception e)
+            {
+                Plugin.Warn(e.Message);
+                SetDiagFeedback("复制失败");
+            }
+        }, height: 34, fontSize: 13);
+
+        ActionButton(topRow, "导出报告", 86, () =>
+        {
+            try
+            {
+                string fileName = _perf.ExportReportFile();
+                SetDiagFeedback($"已导出 {fileName}", 4.0f);
+            }
+            catch (Exception e)
+            {
+                Plugin.Warn(e.Message);
+                SetDiagFeedback("导出失败");
+            }
+        }, accent: true, height: 34, fontSize: 13);
+
+        // Row 2 (200px): 3 equal obsidian metric cards
+        var cardsRow = Rect(gallery, "DiagCards");
+        Size(cardsRow, 0, 200);
+        var cardRowLayout = cardsRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        cardRowLayout.spacing = 14;
+        cardRowLayout.childAlignment = TextAnchor.UpperCenter;
+        cardRowLayout.childControlWidth = true;
+        cardRowLayout.childControlHeight = true;
+        cardRowLayout.childForceExpandWidth = true;
+        cardRowLayout.childForceExpandHeight = true;
+
+        Text MakeCard(string heading)
+        {
+            var card = Box(cardsRow, heading, new Color(.078f, .094f, .141f, .92f), UiSprites.RoundedRect);
+            var el = card.gameObject.AddComponent<LayoutElement>();
+            el.flexibleWidth = 1;
+            el.minHeight = el.preferredHeight = 200;
+            Layer(card.transform, "Edge", Edge, UiSprites.RoundedBorder);
+
+            var col = card.gameObject.AddComponent<VerticalLayoutGroup>();
+            col.padding = new RectOffset(16, 16, 14, 14);
+            col.spacing = 8;
+            col.childAlignment = TextAnchor.UpperLeft;
+            col.childControlWidth = col.childControlHeight = true;
+            col.childForceExpandWidth = true;
+            col.childForceExpandHeight = false;
+
+            var titleWrap = Rect(card.transform, "TitleWrap");
+            Size(titleWrap, 0, 24);
+            var title = Label(titleWrap, heading, 15, TextAnchor.MiddleLeft, bold: true);
+            title.color = Gold;
+            Rule(card.transform);
+
+            var bodyWrap = Rect(card.transform, "BodyWrap");
+            Size(bodyWrap, 0, 128).flexibleHeight = 1;
+            var body = Label(bodyWrap, "", 13, TextAnchor.UpperLeft, lift: false);
+            body.horizontalOverflow = HorizontalWrapMode.Wrap;
+            body.verticalOverflow = VerticalWrapMode.Truncate;
+            body.lineSpacing = 1.38f;
+            body.color = new Color(.91f, .92f, .95f, .96f);
+            return body;
+        }
+
+        _diagFpsBody = MakeCard("帧率与卡顿");
+        _diagDecodeBody = MakeCard("当前背景与解码");
+        _diagMemBody = MakeCard("显存与内存占用");
+
+        // Row 3 (54px): Full-width advice banner
+        var banner = Box(gallery, "DiagAdvice", Glass, UiSprites.RoundedRect);
+        Size(banner.rectTransform, 0, 54);
+        Layer(banner.transform, "Edge", new Color(.87f, .73f, .47f, .28f), UiSprites.RoundedBorder);
+        var adviceRect = Rect(banner.transform, "AdviceText");
+        Stretch(adviceRect);
+        adviceRect.offsetMin = new Vector2(16, 6);
+        adviceRect.offsetMax = new Vector2(-16, -6);
+        _diagAdvice = adviceRect.gameObject.AddComponent<Text>();
+        _diagAdvice.font = _font;
+        _diagAdvice.fontSize = 13;
+        _diagAdvice.resizeTextForBestFit = false;
+        _diagAdvice.horizontalOverflow = HorizontalWrapMode.Wrap;
+        _diagAdvice.verticalOverflow = VerticalWrapMode.Truncate;
+        _diagAdvice.supportRichText = false;
+        _diagAdvice.alignment = TextAnchor.MiddleLeft;
+        _diagAdvice.lineSpacing = 1.2f;
+        _diagAdvice.color = new Color(.95f, .86f, .66f, .96f);
+        _diagAdvice.raycastTarget = false;
+    }
+
+    private void RefreshDiagnosticsView()
+    {
+        if (_diagFpsBody == null || _diagDecodeBody == null || _diagMemBody == null || _diagAdvice == null) return;
+        var frames = _perf.ComputeFrames();
+        var backdrop = _perf.CaptureBackdrop();
+        var mem = _perf.SampleMemory();
+        var lastMatch = _perf.LastMatchSummary;
+
+        if (_diagStatus != null)
+        {
+            if (_diagFeedback.Length > 0 && Time.unscaledTime < _diagFeedbackUntil)
+                _diagStatus.text = _diagFeedback;
+            else
+            {
+                _diagFeedback = "";
+                string phase = _perf.InMatch ? "对局" : "大厅";
+                _diagStatus.text = $"采样中 · {phase} · 样本 {_perf.SampleCount}/{_perf.SampleCapacity}（0.5s 刷新）";
+            }
+        }
+        if (_diagOverlayButton != null && _diagOverlayLabel != null)
+        {
+            _diagOverlayLabel.text = Config.ShowPerfOverlay ? "悬浮监控：开" : "悬浮监控：关";
+            Tint(_diagOverlayButton, Config.ShowPerfOverlay ? Bronze : Slate);
+        }
+
+        string matchLine = lastMatch == null
+            ? "对局对比：尚无记录（进出一次对局后生成）"
+            : $"最近对局：平均 {lastMatch.Frames.AvgFps:0} FPS · 1% Low {lastMatch.Frames.Low1PercentFps:0} · 显存 {PerfReportFormatter.FormatBytes(lastMatch.BackdropGpuBytes)}";
+        _diagFpsBody.text = frames.SampleCount == 0
+            ? $"实时 / 平均：采样中…\n1% Low / 最大：--\n卡顿帧：>33ms 0 | >50ms 0\n{matchLine}"
+            : $"实时 / 平均：{frames.CurrentFps:0} / {frames.AvgFps:0} FPS\n1% Low / 最大：{frames.Low1PercentFps:0} FPS / {frames.MaxFrameMs:0.0} ms\n卡顿帧：>33ms {frames.Stutter33Count} | >50ms {frames.Stutter50Count}\n{matchLine}";
+
+        string safeFile = PerfReportFormatter.SanitizeFileName(backdrop.SelectedFile);
+        if (safeFile.Length == 0) safeFile = "（原版大厅背景）";
+        else if (safeFile.Length > 26) safeFile = safeFile.Substring(0, 25) + "…";
+        string srcLine = backdrop.SourceWidth > 0
+            ? $"{backdrop.SourceWidth}×{backdrop.SourceHeight}" + (backdrop.VideoFps > 0 ? $" @ {backdrop.VideoFps:0.#}fps" : "")
+            : "--";
+        string rtLine = backdrop.RenderWidth > 0
+            ? $"{backdrop.RenderWidth}×{backdrop.RenderHeight}" + (backdrop.IsDownscaled ? "（已降采样）" : backdrop.Is4KSource ? "（原生高分）" : "")
+            : "--";
+        string sizeLine = backdrop.FileSizeBytes > 0
+            ? PerfReportFormatter.FormatBytes(backdrop.FileSizeBytes) +
+              (backdrop.EstimatedBitrateMbps > 0 ? $" · ~{backdrop.EstimatedBitrateMbps:0.0} Mbps" : "")
+            : "--";
+        string prepLine = backdrop.PrepareElapsedMs > 0 ? $"{backdrop.PrepareElapsedMs:0.0} ms" : "--";
+        _diagDecodeBody.text =
+            $"文件：{safeFile}\n源尺寸：{srcLine}\n渲染纹理：{rtLine}\n体积 / 准备：{sizeLine} · {prepLine}";
+
+        string releaseLine = lastMatch != null
+            ? (lastMatch.BackdropGpuBytes == 0
+                ? $"已清零（释放耗时 {lastMatch.ReleaseElapsedMs:0.0} ms）"
+                : $"未清零：{PerfReportFormatter.FormatBytes(lastMatch.BackdropGpuBytes)}")
+            : (backdrop.LastReleaseElapsedMs > 0
+                ? $"最近释放 {backdrop.LastReleaseElapsedMs:0.0} ms"
+                : "待进对局校验");
+        _diagMemBody.text =
+            $"背景 RT / 纹理：{PerfReportFormatter.FormatBytes(backdrop.BackdropGpuBytes)}\n" +
+            $"工坊缩略图缓存：{PerfReportFormatter.FormatBytes(backdrop.ThumbnailGpuBytes)}\n" +
+            $"进程内存 / 托管：{PerfReportFormatter.FormatBytes(mem.WorkingSetBytes)} / {PerfReportFormatter.FormatBytes(mem.ManagedHeapBytes)}\n" +
+            $"对局释放校验：{releaseLine}";
+
+        _diagAdvice.text = "诊断结论：" + PerfReportFormatter.EvaluateAdvice(
+            backdrop, _perf.InMatch && _perf.LastLobbySummary != null ? _perf.LastLobbySummary.Frames : frames, lastMatch);
     }
 
     private async void OnlineClicked(OnlineBackdropItem item)
@@ -1017,6 +1258,11 @@ internal sealed class WorkshopUiController : MonoBehaviour
         _percent.text = Mathf.RoundToInt(Config.DimOpacity * 100) + "%";
         _motion.alpha = video ? .40f : 1;
         _motion.interactable = !video;
+        if (_diagOverlayButton != null && _diagOverlayLabel != null)
+        {
+            _diagOverlayLabel.text = Config.ShowPerfOverlay ? "悬浮监控：开" : "悬浮监控：关";
+            Tint(_diagOverlayButton, Config.ShowPerfOverlay ? Bronze : Slate);
+        }
     }
 
     private void Close()

@@ -24,6 +24,7 @@ public sealed class BackdropConfig
     public int MaxVideoWidth { get; set; } = 1920;
     public int MaxVideoHeight { get; set; } = 1080;
     public bool ReleaseOnMatchEnter { get; set; } = true;
+    public bool ShowPerfOverlay { get; set; } = false;
 
     public BackdropConfig Clone() => (BackdropConfig)MemberwiseClone();
 

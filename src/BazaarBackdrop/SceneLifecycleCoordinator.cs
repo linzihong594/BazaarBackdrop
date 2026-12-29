@@ -33,11 +33,13 @@ internal sealed class SceneLifecycleCoordinator : MonoBehaviour
     private Component? _view;
     private LobbyBackdropController _background = null!;
     private WorkshopUiController _ui = null!;
+    private PerfMonitor _perf = null!;
 
-    internal void Init(LobbyBackdropController background, WorkshopUiController ui)
+    internal void Init(LobbyBackdropController background, WorkshopUiController ui, PerfMonitor perf)
     {
         _background = background;
         _ui = ui;
+        _perf = perf;
         LobbyMenuEntryPatch.Coordinator = this;
         SceneManager.activeSceneChanged += Changed;
         SceneManager.sceneLoaded += Loaded;
@@ -72,7 +74,9 @@ internal sealed class SceneLifecycleCoordinator : MonoBehaviour
     private void Enter(Scene scene)
     {
         _state.EnterMatch(scene.handle);
+        var preRelease = _perf.CaptureBackdrop();
         Clear();
+        _perf.OnEnteredMatch(_background.LastReleaseElapsedMs, preRelease);
     }
 
     private void Clear()
@@ -86,6 +90,7 @@ internal sealed class SceneLifecycleCoordinator : MonoBehaviour
     {
         if (_state.InMatch || view == null || _view == view || Match(SceneManager.GetActiveScene())) return;
         _view = view;
+        _perf.OnEnteredLobby();
         _background.Bind(view.transform);
         _ui.Enter(view.transform);
     }

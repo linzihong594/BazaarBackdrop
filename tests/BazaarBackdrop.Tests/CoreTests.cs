@@ -479,3 +479,154 @@ public sealed class CatalogTests
         }
     }
 }
+
+public sealed class PerfTests
+{
+    private static BackdropRuntimeSnapshot MakeBackdrop(
+        string file = "4k-loop.mp4",
+        bool active = true,
+        bool video = true,
+        int sw = 3840,
+        int sh = 2160,
+        int rw = 1920,
+        int rh = 1080,
+        double fps = 60,
+        double duration = 10,
+        long size = 25_000_000,
+        long gpu = 8_294_400,
+        string error = "") =>
+        new(file, video ? BackdropMediaKind.Video : BackdropMediaKind.Image,
+            active, video, active && video, active && video,
+            sw, sh, rw, rh, 1920, 1080, fps, duration, size,
+            42.5, 3.2, gpu, 2_000_000, error);
+
+    [Fact]
+    public void FrameWindowHandlesEmptySingleConstantAndReset()
+    {
+        var w = new FrameWindow(240);
+        Assert.Equal(240, w.Capacity);
+        Assert.Equal(0, w.SampleCount);
+        Assert.Equal(default, w.Compute());
+
+        w.Record(16.6667f);
+        var single = w.Compute();
+        Assert.Equal(1, single.SampleCount);
+        Assert.InRange(single.CurrentFps, 59.5f, 60.5f);
+        Assert.InRange(single.AvgFps, 59.5f, 60.5f);
+        Assert.InRange(single.Low1PercentFps, 59.5f, 60.5f);
+        Assert.Equal(0, single.Stutter33Count);
+        Assert.Equal(0, single.Stutter50Count);
+
+        w.Reset();
+        Assert.Equal(0, w.SampleCount);
+        for (int i = 0; i < 60; i++) w.Record(8.3333f);
+        var s120 = w.Compute();
+        Assert.Equal(60, s120.SampleCount);
+        Assert.InRange(s120.AvgFps, 119f, 121f);
+    }
+
+    [Fact]
+    public void FrameWindowDetectsSpikesStuttersWrapAroundAndRejectsInvalid()
+    {
+        var w = new FrameWindow(240);
+        w.Record(0f);
+        w.Record(-5f);
+        w.Record(float.NaN);
+        w.Record(float.PositiveInfinity);
+        Assert.Equal(0, w.SampleCount);
+
+        // Record 260 samples so the first 20 (including an old 90ms spike) wrap out.
+        w.Record(90f);
+        for (int i = 0; i < 237; i++) w.Record(10f);
+        w.Record(40f);
+        w.Record(60f);
+        w.Record(9999f); // clamped to 5000f
+
+        var stats = w.Compute();
+        Assert.Equal(240, stats.SampleCount);
+        Assert.Equal(5000f, stats.MaxFrameMs);
+        Assert.Equal(3, stats.Stutter33Count);
+        Assert.Equal(2, stats.Stutter50Count);
+        Assert.True(stats.Low1PercentFps < 1f);
+        Assert.InRange(stats.CurrentFps, 0.19f, 0.21f);
+    }
+
+    [Fact]
+    public void BackdropSnapshotComputes4KDownscaleAndBitrate()
+    {
+        var downscaled = MakeBackdrop();
+        Assert.True(downscaled.Is4KSource);
+        Assert.True(downscaled.IsDownscaled);
+        Assert.Equal(20.0, downscaled.EstimatedBitrateMbps, 3);
+
+        var qhdNative = MakeBackdrop(sw: 2560, sh: 1440, rw: 2560, rh: 1440, duration: 0);
+        Assert.True(qhdNative.Is4KSource);
+        Assert.False(qhdNative.IsDownscaled);
+        Assert.Equal(0.0, qhdNative.EstimatedBitrateMbps);
+
+        var fhd = MakeBackdrop(sw: 1920, sh: 1080, rw: 1920, rh: 1080);
+        Assert.False(fhd.Is4KSource);
+        Assert.False(fhd.IsDownscaled);
+    }
+
+    [Fact]
+    public void FormatterFormatsBytesAdviceOverlayAndRedactsPaths()
+    {
+        Assert.Equal("0 B", PerfReportFormatter.FormatBytes(-5));
+        Assert.Equal("0 B", PerfReportFormatter.FormatBytes(0));
+        Assert.Equal("512 B", PerfReportFormatter.FormatBytes(512));
+        Assert.Equal("2.0 KB", PerfReportFormatter.FormatBytes(2048));
+        Assert.Equal("8.0 MB", PerfReportFormatter.FormatBytes(8 * 1024 * 1024));
+        Assert.Equal("1.50 GB", PerfReportFormatter.FormatBytes((long)(1.5 * 1024 * 1024 * 1024)));
+
+        var mem = new MemorySnapshot(1_900_000_000, 2_100_000_000, 120_000_000);
+        var frames = new FrameStats(120, 118, 115, 38, 8.7f, 62f, 4, 3);
+        var matchOk = new PhasePerfSummary("对局", "4k-loop.mp4", frames, 0, 1_750_000_000, 4.1, DateTimeOffset.UtcNow);
+        var matchLeak = matchOk with { BackdropGpuBytes = 8_294_400 };
+
+        var downscaled = MakeBackdrop(file: @"C:\Users\alice\Videos\4k-loop.mp4");
+        string adviceDown = PerfReportFormatter.EvaluateAdvice(downscaled, frames, matchOk);
+        Assert.Contains("自动缩放", adviceDown);
+        Assert.Contains("码率偏高", adviceDown);
+        Assert.Contains("恢复原版", adviceDown);
+        Assert.Contains("已清零", adviceDown);
+
+        var native = MakeBackdrop(rw: 3840, rh: 2160, gpu: 33_177_600);
+        string adviceNative = PerfReportFormatter.EvaluateAdvice(native, frames, matchLeak);
+        Assert.Contains("原生高分", adviceNative);
+        Assert.Contains("仍检测到背景显存", adviceNative);
+
+        var overlayLobby = PerfReportFormatter.FormatOverlayLine(false, downscaled, frames, mem);
+        Assert.Contains("大厅", overlayLobby);
+        Assert.Contains("4K→1080p", overlayLobby);
+        var overlayMatch = PerfReportFormatter.FormatOverlayLine(true, downscaled with { BackdropGpuBytes = 0, ThumbnailGpuBytes = 0 }, frames, mem);
+        Assert.Contains("对局", overlayMatch);
+        Assert.Contains("插件显存 0 B", overlayMatch);
+
+        var report = PerfReportFormatter.FormatReport("0.1.7", "1920×1080", false, downscaled, frames, mem, null, matchOk);
+        Assert.Contains("4k-loop.mp4", report);
+        Assert.DoesNotContain(@"C:\Users\alice", report);
+        Assert.DoesNotContain("alice", report);
+    }
+
+    [Fact]
+    public void ShowPerfOverlayDefaultsFalseAndIsBackwardCompatible()
+    {
+        var root = Directory.CreateTempSubdirectory("BackdropPerf-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "config.json");
+            Assert.False(new BackdropConfig().ShowPerfOverlay);
+
+            File.WriteAllText(path, "{\"SelectedFile\":\"old.mp4\",\"DimOpacity\":0.2}");
+            var legacy = BackdropConfigStore.Load(path);
+            Assert.Equal("old.mp4", legacy.SelectedFile);
+            Assert.False(legacy.ShowPerfOverlay);
+
+            legacy.ShowPerfOverlay = true;
+            BackdropConfigStore.Save(path, legacy);
+            Assert.True(BackdropConfigStore.Load(path).ShowPerfOverlay);
+        }
+        finally { root.Delete(true); }
+    }
+}
