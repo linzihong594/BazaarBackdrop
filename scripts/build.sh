@@ -32,7 +32,7 @@ shutil.copyfile(sys.argv[1], dll)
 manifest = {
     "schemaVersion": 1, "version": version, "file": dll.name,
     "size": dll.stat().st_size, "sha256": hashlib.sha256(dll.read_bytes()).hexdigest(),
-    "notes": "工坊面板改为屏幕居中并支持一键纯享预览，全面改用自动布局组件实现像素级对齐与统一字号。"
+    "notes": "校准微软雅黑垂直光学居中、切换 1080p 原生 1:1 像素渲染、修复状态胶囊过宽与卡片左右边缘精确对齐。"
 }
 feed = archive.parent / "backdrop-update.json"
 feed.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

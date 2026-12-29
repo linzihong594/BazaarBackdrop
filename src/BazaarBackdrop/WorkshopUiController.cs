@@ -116,7 +116,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
         canvas.sortingOrder = 25;
         var scaler = _canvas.gameObject.AddComponent<CanvasScaler>();
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-        scaler.referenceResolution = new Vector2(1760, 990);
+        scaler.referenceResolution = new Vector2(1920, 1080);
         scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
         _canvas.gameObject.AddComponent<GraphicRaycaster>();
         var button = Box(_canvas, "背景工坊", Ink, UiSprites.Circle, 52, 52);
@@ -238,11 +238,20 @@ internal sealed class WorkshopUiController : MonoBehaviour
         spacer.flexibleWidth = 1;
     }
 
+    private static int OpticalLift(int size) => Mathf.RoundToInt(size * .18f);
+
     private Text Label(Transform parent, string label, int size = 14,
-        TextAnchor alignment = TextAnchor.MiddleCenter, bool bold = false)
+        TextAnchor alignment = TextAnchor.MiddleCenter, bool bold = false, bool lift = true)
     {
         var rect = Rect(parent, "Label");
         Stretch(rect);
+        if (lift)
+        {
+            // Microsoft YaHei sits ~18% of fontSize below geometric center in Unity Text.
+            float shift = OpticalLift(size);
+            rect.offsetMin = new Vector2(0, shift);
+            rect.offsetMax = new Vector2(0, shift);
+        }
         var text = rect.gameObject.AddComponent<Text>();
         text.font = _font;
         text.fontSize = size;
@@ -259,19 +268,44 @@ internal sealed class WorkshopUiController : MonoBehaviour
     }
 
     private PointerButton ActionButton(Transform parent, string title, float width,
-        Action action, bool accent = false, float height = 34)
+        Action action, bool accent = false, float height = 36, bool border = true, int fontSize = 15)
     {
         var face = Box(parent, title, accent ? Bronze : Slate);
         Size(face.rectTransform, width, height);
-        Layer(face.transform, "Edge", Edge, UiSprites.RoundedBorder);
-        Label(face.transform, title);
+        if (border) Layer(face.transform, "Edge", Edge, UiSprites.RoundedBorder);
+        Label(face.transform, title, fontSize);
         return Click(face, action);
+    }
+
+    private Image AutoPill(Transform parent, string name, Color bg, float height, int padX,
+        int fontSize, out Text text, bool bold = false)
+    {
+        var pill = Box(parent, name, bg, UiSprites.RoundedRect, 0, height);
+        var row = Row(pill.rectTransform, 0);
+        // Bottom padding = 2 * lift shifts the layout child's visual ink up to exact optical center.
+        row.padding = new RectOffset(padX, padX, 0, OpticalLift(fontSize) * 2);
+        row.childAlignment = TextAnchor.MiddleCenter;
+        var el = pill.gameObject.AddComponent<LayoutElement>();
+        el.minHeight = el.preferredHeight = height;
+        var labelRect = Rect(pill.transform, "Text");
+        labelRect.sizeDelta = new Vector2(0, height);
+        text = labelRect.gameObject.AddComponent<Text>();
+        text.font = _font;
+        text.fontSize = fontSize;
+        text.fontStyle = bold ? FontStyle.Bold : FontStyle.Normal;
+        text.resizeTextForBestFit = false;
+        text.horizontalOverflow = HorizontalWrapMode.Overflow;
+        text.verticalOverflow = VerticalWrapMode.Overflow;
+        text.supportRichText = false;
+        text.alignment = TextAnchor.MiddleCenter;
+        text.raycastTarget = false;
+        return pill;
     }
 
     private static void Rule(Transform parent)
     {
-        var rule = Box(parent, "Rule", new Color(.87f, .73f, .47f, .24f), UiSprites.CenterGleam);
-        Size(rule.rectTransform, 0, 1.5f);
+        var rule = Box(parent, "Rule", new Color(.87f, .73f, .47f, .24f), UiSprites.DividerLine);
+        Size(rule.rectTransform, 0, 1f);
     }
 
     private void Toggle()
@@ -299,10 +333,10 @@ internal sealed class WorkshopUiController : MonoBehaviour
             Click(scrim, Close).EnableHover = false;
             _scrim = scrim.gameObject;
             var center = new Vector2(.5f, .5f);
-            var shadow = Box(root, "SoftShadow", new Color(0, 0, 0, .62f), UiSprites.SoftShadow, 1180, 532);
+            var shadow = Box(root, "SoftShadow", new Color(0, 0, 0, .62f), UiSprites.SoftShadow, 1284, 580);
             Pin(shadow.rectTransform, center, new Vector2(0, -4));
             _shadow = shadow.gameObject;
-            var panel = Box(root, "Panel", new Color(.051f, .063f, .098f, .94f), UiSprites.PanelRect, 1140, 492);
+            var panel = Box(root, "Panel", new Color(.051f, .063f, .098f, .94f), UiSprites.PanelRect, 1240, 536);
             panel.raycastTarget = true;
             _panel = panel.rectTransform;
             Pin(_panel, center, Vector2.zero);
@@ -312,20 +346,20 @@ internal sealed class WorkshopUiController : MonoBehaviour
             Pin(sheen, top, new Vector2(0, -2));
             sheen.anchorMin = Vector2.up;
             sheen.anchorMax = Vector2.one;
-            sheen.sizeDelta = new Vector2(-4, 56);
-            Layer(_panel, "PanelBorder", new Color(.87f, .73f, .47f, .42f), UiSprites.PanelBorder);
-            Layer(_panel, "InnerHairline", new Color(1, 1, 1, .05f), UiSprites.PanelBorder, 2);
-            var gleam = Layer(_panel, "CenterGleam", new Color(.96f, .83f, .56f, .72f), UiSprites.CenterGleam);
+            sheen.sizeDelta = new Vector2(-4, 58);
+            Layer(_panel, "PanelBorder", new Color(.87f, .73f, .47f, .44f), UiSprites.PanelBorder);
+            Layer(_panel, "InnerHairline", new Color(1, 1, 1, .05f), UiSprites.PanelBorder, 1);
+            var gleam = Layer(_panel, "CenterGleam", new Color(.96f, .83f, .56f, .75f), UiSprites.CenterGleam);
             Pin(gleam.rectTransform, top, Vector2.zero);
-            gleam.rectTransform.sizeDelta = new Vector2(360, 2);
+            gleam.rectTransform.sizeDelta = new Vector2(380, 2);
 
             var content = Rect(_panel, "ContentRoot");
             Stretch(content);
-            content.offsetMin = new Vector2(28, 24);
-            content.offsetMax = new Vector2(-28, -24);
+            content.offsetMin = new Vector2(32, 26);
+            content.offsetMax = new Vector2(-32, -26);
             var layout = content.gameObject.AddComponent<VerticalLayoutGroup>();
             layout.padding = new RectOffset(0, 0, 0, 0);
-            layout.spacing = 12;
+            layout.spacing = 14;
             layout.childAlignment = TextAnchor.UpperCenter;
             layout.childControlWidth = layout.childControlHeight = true;
             layout.childForceExpandWidth = true;
@@ -336,10 +370,10 @@ internal sealed class WorkshopUiController : MonoBehaviour
             Rule(content);
             Controls(content);
 
-            var pill = Box(root, "PeekBar", Ink, UiSprites.RoundedRect, 164, 40);
-            Pin(pill.rectTransform, new Vector2(.5f, 0), new Vector2(0, 28));
+            var pill = Box(root, "PeekBar", Ink, UiSprites.RoundedRect, 168, 42);
+            Pin(pill.rectTransform, new Vector2(.5f, 0), new Vector2(0, 30));
             Layer(pill.transform, "Edge", Gold, UiSprites.RoundedBorder);
-            Label(pill.transform, "返回背景工坊").color = Gold;
+            Label(pill.transform, "返回背景工坊", 15).color = Gold;
             Click(pill, () => SetPeek(false));
             _peekBar = pill.gameObject;
             _peekBar.SetActive(false);
@@ -368,27 +402,28 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private void Header(Transform parent)
     {
         var header = Rect(parent, "Header");
-        Size(header, 0, 44);
+        Size(header, 0, 46);
         Row(header, 10);
-        var title = Label(header, "背景工坊", 22, TextAnchor.MiddleLeft, true);
-        Size(title.rectTransform, 96, 36);
+        // Wrap title in a fixed box so the nested Label's optical lift isn't overwritten by Row.
+        var titleWrap = Rect(header, "TitleWrap");
+        Size(titleWrap, 104, 38);
+        var title = Label(titleWrap, "背景工坊", 24, TextAnchor.MiddleLeft, true);
         title.color = new Color32(240, 200, 124, 255);
-        var version = Box(header, "Version", Slate);
-        Size(version.rectTransform, 58, 24);
-        Label(version.transform, $"v{Plugin.PluginVersion}", 12, bold: true).color = new Color(.84f, .87f, .92f, .88f);
-        var status = Box(header, "UpdateStatus", Glass);
-        Size(status.rectTransform, 188, 26);
-        _updateStatus = Label(status.transform, "", 13);
+        AutoPill(header, "Version", Slate, 24, 10, 12, out var verText, bold: true);
+        verText.text = $"v{Plugin.PluginVersion}";
+        verText.color = new Color(.84f, .87f, .92f, .90f);
+        var status = AutoPill(header, "UpdateStatus", Glass, 26, 12, 13, out _updateStatus);
         _updateStatus.color = Gold;
+        Layer(status.transform, "Edge", new Color(.87f, .73f, .47f, .24f), UiSprites.RoundedBorder);
         status.gameObject.SetActive(_updateMessage.Length > 0);
         Spacer(header, 12);
-        _updateButton = ActionButton(header, "检查更新", 104, UpdateClicked);
+        _updateButton = ActionButton(header, "检查更新", 108, UpdateClicked);
         _updateTitle = _updateButton.GetComponentInChildren<Text>();
-        ActionButton(header, "预览", 64, () => SetPeek(true));
-        ActionButton(header, "打开目录", 96, Folder, true);
-        ActionButton(header, "刷新", 64, Open);
-        ActionButton(header, "恢复原版", 96, () => Change(c => c.SelectedFile = ""));
-        ActionButton(header, "关闭", 64, Close);
+        ActionButton(header, "预览", 68, () => SetPeek(true));
+        ActionButton(header, "打开目录", 100, Folder, true);
+        ActionButton(header, "刷新", 68, Open);
+        ActionButton(header, "恢复原版", 100, () => Change(c => c.SelectedFile = ""));
+        ActionButton(header, "关闭", 68, Close);
     }
 
     private void ShowUpdate()
@@ -406,7 +441,6 @@ internal sealed class WorkshopUiController : MonoBehaviour
         _updateStatus.text = _updateMessage;
         var badge = _updateStatus.transform.parent.gameObject;
         bool visible = _updateMessage.Length > 0;
-        if (badge.activeSelf == visible) return;
         badge.SetActive(visible);
         Rebuild();
     }
@@ -444,7 +478,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
                 if (check.ErrorMessage != null) throw new InvalidDataException(check.ErrorMessage);
                 _available = check.Available ? check : null;
                 _updateState = check.Available ? UpdateState.Available : UpdateState.UpToDate;
-                _updateMessage = check.Available ? "有新版本可用" : "已是最新版本";
+                _updateMessage = check.Available ? "有新版本" : "已是最新";
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -471,13 +505,13 @@ internal sealed class WorkshopUiController : MonoBehaviour
         catch (Exception e) { Plugin.Warn(e.Message); }
     }
 
-    private const int Columns = 3, CardWidth = 350, CardHeight = 218, MediaInset = 4;
-    private const int RowGap = 16, RowStep = CardHeight + RowGap, GridPadding = 28;
+    private const int Columns = 3, CardWidth = 380, CardHeight = 236, GlowPad = 10;
+    private const int RowGap = 16, RowStep = CardHeight + RowGap, GridPadding = 32;
 
     private void BuildGrid(Transform parent)
     {
         var gallery = Rect(parent, "Gallery");
-        Size(gallery, 0, 290).flexibleHeight = 1;
+        Size(gallery, 0, 314).flexibleHeight = 1;
         var items = BackdropLibrary.Scan(_plugin.Folder);
         if (items.Count == 0)
         {
@@ -486,13 +520,17 @@ internal sealed class WorkshopUiController : MonoBehaviour
             empty.childControlWidth = empty.childControlHeight = true;
             empty.childForceExpandWidth = empty.childForceExpandHeight = false;
             empty.spacing = 12;
-            Label(gallery, "将 PNG、JPG、WebP 图片或 H.264 MP4 视频放入目录，然后点击「刷新」。");
-            ActionButton(gallery, "打开目录", 96, Folder, true);
+            Label(gallery, "将 PNG、JPG、WebP 图片或 H.264 MP4 视频放入目录，然后点击「刷新」。", 15);
+            ActionButton(gallery, "打开目录", 104, Folder, true);
             return;
         }
 
+        // Expand viewport horizontally by GlowPad so active card glow never clips
+        // while Card 1 left edge and Card 3 right edge stay 0px flush with Header & Footer.
         var viewport = Box(gallery, "Viewport", Color.clear);
         Stretch(viewport.rectTransform);
+        viewport.rectTransform.offsetMin = new Vector2(-GlowPad, 0);
+        viewport.rectTransform.offsetMax = new Vector2(GlowPad, 0);
         viewport.raycastTarget = true;
         viewport.gameObject.AddComponent<RectMask2D>();
         var scroll = gallery.gameObject.AddComponent<ScrollRect>();
@@ -508,9 +546,9 @@ internal sealed class WorkshopUiController : MonoBehaviour
         _content.pivot = new Vector2(.5f, 1);
         scroll.content = _content;
         var grid = _content.gameObject.AddComponent<GridLayoutGroup>();
-        grid.padding = new RectOffset(0, 0, GridPadding, GridPadding);
+        grid.padding = new RectOffset(GlowPad, GlowPad, GridPadding, GridPadding);
         grid.cellSize = new Vector2(CardWidth, CardHeight);
-        grid.spacing = new Vector2(17, RowGap);
+        grid.spacing = new Vector2(18, RowGap);
         grid.childAlignment = TextAnchor.UpperCenter;
         grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
         grid.constraintCount = Columns;
@@ -521,9 +559,9 @@ internal sealed class WorkshopUiController : MonoBehaviour
             var rect = track.rectTransform;
             rect.anchorMin = Vector2.right;
             rect.anchorMax = Vector2.one;
-            rect.pivot = new Vector2(1, .5f);
+            rect.pivot = new Vector2(0, .5f);
             rect.sizeDelta = new Vector2(5, -24);
-            rect.anchoredPosition = new Vector2(-2, 0);
+            rect.anchoredPosition = new Vector2(8, 0);
             track.raycastTarget = true;
             var handle = Box(track.transform, "Handle", Gold);
             var bar = track.gameObject.AddComponent<Scrollbar>();
@@ -537,9 +575,9 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private void AddCard(BackdropItem item)
     {
         var frame = Rect(_content, "Card");
-        var glow = Layer(frame, "Glow", new Color(.95f, .77f, .42f, .24f), UiSprites.SoftShadow);
+        var glow = Layer(frame, "Glow", new Color(.95f, .77f, .42f, .24f), UiSprites.SoftShadow, -GlowPad);
         var body = Box(frame, "Media", Slate);
-        Stretch(body.rectTransform, MediaInset);
+        Stretch(body.rectTransform);
         body.gameObject.AddComponent<Mask>().showMaskGraphic = true;
         var preview = Rect(body.transform, "Preview").gameObject.AddComponent<RawImage>();
         Stretch(preview.rectTransform);
@@ -560,18 +598,18 @@ internal sealed class WorkshopUiController : MonoBehaviour
         var badge = Box(body.transform, "Active", new Color(.34f, .21f, .09f, .94f), UiSprites.RoundedRect, 64, 24);
         Pin(badge.rectTransform, Vector2.up, new Vector2(12, -12));
         Label(badge.transform, "使用中", 12, bold: true).color = Gold;
-        var gradient = Box(body.transform, "Gradient", Color.white, UiSprites.BottomGradient, 0, 56).rectTransform;
+        var gradient = Box(body.transform, "Gradient", Color.white, UiSprites.BottomGradient, 0, 60).rectTransform;
         gradient.anchorMin = Vector2.zero;
         gradient.anchorMax = Vector2.right;
         gradient.pivot = new Vector2(.5f, 0);
         gradient.anchoredPosition = Vector2.zero;
-        var title = Label(body.transform, BackdropLibrary.DisplayName(item.FileName, 24), 15, TextAnchor.MiddleLeft);
+        var title = Label(body.transform, BackdropLibrary.DisplayName(item.FileName, 24), 15, TextAnchor.MiddleLeft, lift: false);
         var caption = title.rectTransform;
         caption.anchorMin = caption.pivot = Vector2.zero;
         caption.anchorMax = Vector2.right;
-        caption.offsetMin = new Vector2(14, 10);
-        caption.offsetMax = new Vector2(-14, 34);
-        var edge = Layer(frame, "Edge", Color.white, UiSprites.RoundedBorder, MediaInset);
+        caption.offsetMin = new Vector2(14, 12);
+        caption.offsetMax = new Vector2(-14, 38);
+        var edge = Layer(frame, "Edge", Color.white, UiSprites.RoundedBorder);
         var button = Click(body, () => Change(c => c.SelectedFile = item.FileName), edge);
         _cards.Add(new(item, preview, button, badge.gameObject, glow.gameObject, play));
     }
@@ -634,7 +672,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
             old.Preview.enabled = false;
             old.Play?.SetActive(true);
         }
-        var uv = BackdropMath.ComputeStaticUv(CardWidth - 2 * MediaInset, CardHeight - 2 * MediaInset,
+        var uv = BackdropMath.ComputeStaticUv(CardWidth, CardHeight,
             texture.width, texture.height,
             BackdropFitMode.Cover, StaticMotionMode.None, 0);
         card.Preview.texture = texture;
@@ -647,7 +685,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private static RectTransform Segments(Transform parent, string name, float width)
     {
         var box = Box(parent, name, Glass).rectTransform;
-        Size(box, width, 38);
+        Size(box, width, 40);
         Layer(box, "Edge", Edge, UiSprites.RoundedBorder);
         var row = Row(box, 4);
         row.padding = new RectOffset(4, 4, 4, 4);
@@ -658,43 +696,44 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private void Controls(Transform parent)
     {
         var footer = Rect(parent, "Footer");
-        Size(footer, 0, 48);
+        Size(footer, 0, 50);
         Row(footer, 0);
 
         RectTransform Group(string name)
         {
-            var group = Rect(footer, name, 0, 38);
+            var group = Rect(footer, name, 0, 40);
             Row(group, 12);
-            var label = Label(group, name, 14, TextAnchor.MiddleLeft);
-            label.color = Gold;
-            Size(label.rectTransform, 64, 36);
+            var wrap = Rect(group, name + "Label");
+            Size(wrap, 68, 38);
+            Label(wrap, name, 15, TextAnchor.MiddleLeft).color = Gold;
             return group;
         }
 
         void Choice(Transform group, string name, int width, Func<bool> active, Action<BackdropConfig> change)
         {
-            var face = ActionButton(group, name, width, () => Change(change), height: 30);
+            var face = ActionButton(group, name, width, () => Change(change), height: 32, border: false, fontSize: 14);
             _choices.Add((face, active));
         }
 
-        var fit = Segments(Group("填充模式"), "Fit", 196);
-        Choice(fit, "铺满裁剪", 92, () => Config.FitMode == BackdropFitMode.Cover, c => c.FitMode = BackdropFitMode.Cover);
-        Choice(fit, "完整适应", 92, () => Config.FitMode == BackdropFitMode.Contain, c => c.FitMode = BackdropFitMode.Contain);
+        var fit = Segments(Group("填充模式"), "Fit", 200);
+        Choice(fit, "铺满裁剪", 94, () => Config.FitMode == BackdropFitMode.Cover, c => c.FitMode = BackdropFitMode.Cover);
+        Choice(fit, "完整适应", 94, () => Config.FitMode == BackdropFitMode.Contain, c => c.FitMode = BackdropFitMode.Contain);
 
         Spacer(footer, 16);
-        var motion = Segments(Group("静态微效"), "Motion", 202);
+        var motion = Segments(Group("静态微效"), "Motion", 211);
         _motion = motion.gameObject.AddComponent<CanvasGroup>();
-        Choice(motion, "静止", 62, () => Config.StaticMotion == StaticMotionMode.None, c => c.StaticMotion = StaticMotionMode.None);
-        Choice(motion, "呼吸", 62, () => Config.StaticMotion == StaticMotionMode.Breathing, c => c.StaticMotion = StaticMotionMode.Breathing);
-        Choice(motion, "视差", 62, () => Config.StaticMotion == StaticMotionMode.Parallax, c => c.StaticMotion = StaticMotionMode.Parallax);
+        Choice(motion, "静止", 65, () => Config.StaticMotion == StaticMotionMode.None, c => c.StaticMotion = StaticMotionMode.None);
+        Choice(motion, "呼吸", 65, () => Config.StaticMotion == StaticMotionMode.Breathing, c => c.StaticMotion = StaticMotionMode.Breathing);
+        Choice(motion, "视差", 65, () => Config.StaticMotion == StaticMotionMode.Parallax, c => c.StaticMotion = StaticMotionMode.Parallax);
 
         Spacer(footer, 16);
         var dim = Group("画面压暗");
         var track = Box(dim, "Opacity", Color.clear);
-        Size(track.rectTransform, 188, 36);
+        Size(track.rectTransform, 200, 38);
         track.raycastTarget = true;
-        _percent = Label(dim, "", 14, TextAnchor.MiddleRight);
-        Size(_percent.rectTransform, 42, 36);
+        var pctWrap = Rect(dim, "Percent");
+        Size(pctWrap, 44, 38);
+        _percent = Label(pctWrap, "", 15, TextAnchor.MiddleRight);
         const int diameter = 16;
         var rail = Box(track.transform, "Rail", Slate, UiSprites.RoundedRect, -diameter, 6);
         var handles = Rect(track.transform, "Handle area", -diameter, diameter);
@@ -737,7 +776,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
         foreach (var choice in _choices)
         {
             choice.Button.Interactable = !video || choice.Button.transform.parent != _motion.transform;
-            Tint(choice.Button, choice.Active() ? Bronze : Slate);
+            Tint(choice.Button, choice.Active() ? Bronze : Color.clear);
         }
         _percent.text = Mathf.RoundToInt(Config.DimOpacity * 100) + "%";
         _motion.alpha = video ? .40f : 1;

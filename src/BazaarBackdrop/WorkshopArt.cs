@@ -89,14 +89,19 @@ internal static class UiSprites
     private static readonly AssetLifetime Assets = new();
     private static Sprite? _rect, _border, _circle, _ring, _gradient;
 
-    private static Sprite? _panel, _panelBorder, _shadow, _sheen, _gleam;
+    private static Sprite? _panel, _panelBorder, _shadow, _sheen, _gleam, _divider;
 
-    internal static Sprite RoundedRect => _rect ??= Shape(32, 8, 10);
-    internal static Sprite RoundedBorder => _border ??= Shape(32, 8, 10, 1.5f);
+    internal static Sprite RoundedRect => _rect ??= Shape(64, 10, 14);
+    internal static Sprite RoundedBorder => _border ??= Shape(64, 10, 14, 1.0f);
     internal static Sprite Circle => _circle ??= Shape(64, 32, 0);
     internal static Sprite CircleRing => _ring ??= Shape(64, 32, 0, 3);
     internal static Sprite PanelRect => _panel ??= Shape(64, 16, 20);
-    internal static Sprite PanelBorder => _panelBorder ??= Shape(64, 16, 20, 1.5f);
+    internal static Sprite PanelBorder => _panelBorder ??= Shape(64, 16, 20, 1.0f);
+    internal static Sprite DividerLine => _divider ??= Create(64, 4, new Vector4(4, 0, 4, 0), (x, _) =>
+    {
+        float edge = Mathf.Clamp01(Mathf.Min(x + .5f, 63.5f - x) / 2f);
+        return new Color(1, 1, 1, edge);
+    });
     internal static Sprite SoftShadow => _shadow ??= Create(64, 64, new Vector4(24, 24, 24, 24), (x, y) =>
     {
         float depth = Depth(x, y, 64, 24);
@@ -146,7 +151,7 @@ internal static class UiSprites
     internal static void Dispose()
     {
         Assets.ReleaseAll();
-        _panel = _panelBorder = _shadow = _sheen = _gleam = null;
+        _panel = _panelBorder = _shadow = _sheen = _gleam = _divider = null;
         _rect = _border = _circle = _ring = _gradient = null;
     }
 }
