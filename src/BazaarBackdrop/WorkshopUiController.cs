@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Threading;
 using BazaarBackdrop.Core;
 using UnityEngine;
@@ -13,19 +14,20 @@ namespace BazaarBackdrop;
 
 internal sealed class WorkshopUiController : MonoBehaviour
 {
-    private static readonly Color Ink = new(.065f, .08f, .12f, .96f);
+    private static readonly Color Ink = new(.055f, .063f, .095f, .92f);
     private static readonly Color Slate = new(.16f, .19f, .25f);
-    private static readonly Color Bronze = new(.52f, .32f, .14f);
-    private readonly WorkshopDockAnchor _dock = new();
+    private static readonly Color Bronze = new(.53f, .33f, .14f);
+    private static readonly Color Glass = new(.03f, .04f, .07f, .80f);
+    private WorkshopDockAnchor _dock = null!;
+    private VideoThumbnailer _videoThumbs = null!;
     private readonly AssetLifetime _textures = new();
     private readonly LinkedList<Card> _recent = new();
     private readonly List<Card> _cards = new();
     private readonly List<(Image Face, Func<bool> Active)> _choices = new();
     private Plugin _plugin = null!;
     private BackdropConfig Config => _plugin.Settings;
-    private Transform _menu = null!;
+    private CanvasGroup _motion = null!;
     private RectTransform _canvas = null!, _panel = null!, _content = null!;
-    private GameObject _fallback = null!;
     private GameObject? _modal;
     private Font _font = null!;
     private Text _percent = null!, _hint = null!;
@@ -35,14 +37,16 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private UpdateState _updateState;
     private UpdateCheckResult? _available;
     private string _updateMessage = "";
-    private float _nextDock;
     private bool _reading, _legacy = true;
 
-    private sealed class Card(BackdropItem item, Image frame, RawImage? preview)
+    private sealed class Card(BackdropItem item, RawImage preview, Button button, GameObject badge,
+        GameObject glow, GameObject? play)
     {
         internal readonly BackdropItem Item = item;
-        internal readonly Image Frame = frame;
-        internal readonly RawImage? Preview = preview;
+        internal readonly RawImage Preview = preview;
+        internal readonly Button Button = button;
+        internal readonly GameObject Badge = badge, Glow = glow;
+        internal readonly GameObject? Play = play;
         internal bool Failed;
     }
 
@@ -56,44 +60,45 @@ internal sealed class WorkshopUiController : MonoBehaviour
         canvas.sortingOrder = 25;
         var scaler = _canvas.gameObject.AddComponent<CanvasScaler>();
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-        scaler.referenceResolution = new Vector2(1600, 900);
+        scaler.referenceResolution = new Vector2(1760, 990);
         scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
         _canvas.gameObject.AddComponent<GraphicRaycaster>();
-        var button = Box(_canvas, "背景工坊", 52, 52, 0, 0, Ink);
+        var button = Box(_canvas, "背景工坊", 52, 52, 0, 0, Ink, UiSprites.Circle);
         var rect = button.rectTransform;
         rect.anchorMin = rect.anchorMax = Vector2.one;
         rect.anchoredPosition = new Vector2(-73f, -244f);
-        Icon(rect);
-        Click(button, Toggle);
-        _fallback = button.gameObject;
+        var ring = Box(rect, "Rim", 52, 52, 0, 0, new Color32(217,149,48,255), UiSprites.CircleRing);
+        WorkshopArt.Add(button.transform, border: false);
+        Click(button, Toggle, ring);
+        _dock = new WorkshopDockAnchor(button.gameObject, Toggle);
+        _videoThumbs = new VideoThumbnailer(transform, _textures);
         _canvas.gameObject.SetActive(false);
     }
 
     internal void Enter(Transform menu)
     {
         Leave();
-        _menu = menu;
         enabled = true;
-        _nextDock = 0;
         _canvas.gameObject.SetActive(true);
+        _dock.Bind(menu);
     }
+
+    internal void SyncBppDock(MethodBase resolver, object layout, Button[] sceneButtons, Button gear,
+        RectTransform book, float gap, bool bookPlaced) =>
+        _dock.Sync(resolver, layout, sceneButtons, gear, book, gap, bookPlaced);
 
     internal void Leave()
     {
         enabled = false;
         Close();
-        _dock.Reset();
+        _dock.Bind(null);
         _canvas.gameObject.SetActive(false);
     }
 
     private void Update()
     {
-        if (Time.unscaledTime >= _nextDock)
-        {
-            _nextDock = Time.unscaledTime + .25f;
-            _fallback.SetActive(!_dock.Place(_menu, Toggle));
-        }
         if (_modal == null) return;
+        _videoThumbs.Tick();
         if (_legacy)
         {
             try { if (Input.GetKeyDown(KeyCode.Escape)) { Close(); return; } }
@@ -102,18 +107,31 @@ internal sealed class WorkshopUiController : MonoBehaviour
         if (!_reading && _cards.Count > 0) LoadVisible();
     }
 
-    private static Image Box(Transform parent, string name, float w, float h, float x, float y, Color color)
+    private static Image Box(Transform parent, string name, float w, float h, float x, float y,
+        Color color, Sprite? sprite = null)
     {
         var image = Rect(parent, name, w, h, x, y).gameObject.AddComponent<Image>();
         image.color = color;
+        image.sprite = sprite ?? UiSprites.RoundedRect;
+        if (image.sprite.border != Vector4.zero) image.type = Image.Type.Sliced;
+        image.raycastTarget = false;
         return image;
     }
 
-    private static void Click(Image face, UnityAction action)
+    private static Button Click(Image face, UnityAction action, Image? target = null)
     {
+        face.raycastTarget = true;
         var button = face.gameObject.AddComponent<Button>();
-        button.targetGraphic = face;
+        button.targetGraphic = target ?? face;
         button.onClick.AddListener(action);
+        var colors = button.colors;
+        colors.colorMultiplier = 1.25f;
+        colors.normalColor = colors.selectedColor = new Color(.8f, .8f, .8f, .8f);
+        colors.highlightedColor = Color.white;
+        colors.pressedColor = new Color(.62f, .62f, .62f, .8f);
+        colors.fadeDuration = .12f;
+        button.colors = colors;
+        return button;
     }
 
     private Text Label(Transform parent, string label, float x, float y, float w, int size,
@@ -122,6 +140,10 @@ internal sealed class WorkshopUiController : MonoBehaviour
         var text = Rect(parent, "Label", w, size + 14, x, y).gameObject.AddComponent<Text>();
         text.font = _font;
         text.fontSize = size;
+        text.resizeTextForBestFit = true;
+        text.resizeTextMinSize = 11;
+        text.resizeTextMaxSize = size;
+        text.horizontalOverflow = HorizontalWrapMode.Wrap;
         text.supportRichText = false;
         text.alignment = left ? TextAnchor.MiddleLeft : TextAnchor.MiddleCenter;
         text.text = label;
@@ -133,11 +155,22 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private Image ActionButton(Transform parent, string title, float x, float y, float width,
         UnityAction action, bool accent = false)
     {
-        var face = Box(parent, title, width, 42, x, y, accent ? Bronze : Slate);
+        var face = Box(parent, title, width, 36, x, y, accent ? Bronze : Slate);
         Click(face, action);
-        Label(face.transform, title, 0, 0, width, 18);
+        Box(face.transform, "Edge", width, 36, 0, 0, new Color(1, .82f, .52f, accent ? .55f : .2f),
+            UiSprites.RoundedBorder);
+        Label(face.transform, title, 0, 0, width - 8, 16);
         return face;
     }
+
+    private Text Pill(Transform parent, string title, float x, float y, float width, Color color)
+    {
+        var face = Box(parent, "Badge", width, 26, x, y, color);
+        return Label(face.transform, title, 0, 0, width - 8, 14, gold: true);
+    }
+
+    private void Rule(float y) =>
+        Box(_panel, "Rule", 1084, 1.5f, 0, y, new Color(.85f, .58f, .19f, .45f));
 
     private void Toggle()
     {
@@ -153,25 +186,24 @@ internal sealed class WorkshopUiController : MonoBehaviour
             if (_font == null)
                 _font = Font.CreateDynamicFontFromOSFont(new[] { "Microsoft YaHei", "SimHei", "SimSun", "Arial" }, 20);
             _session = new();
-            var scrim = Box(_canvas, "Scrim", 0, 0, 0, 0, new Color(0, 0, 0, .27f));
-            _modal = scrim.gameObject;
+            var root = Rect(_canvas, "Workshop");
+            _modal = root.gameObject;
+            root.anchorMin = Vector2.zero;
+            root.anchorMax = Vector2.one;
+            // Siblings keep clicks on the panel from bubbling up to the dismiss button.
+            var scrim = Box(root, "Scrim", 0, 0, 0, 0, new Color(0, 0, 0, .08f));
             scrim.rectTransform.anchorMin = Vector2.zero;
             scrim.rectTransform.anchorMax = Vector2.one;
-            _panel = Box(scrim.transform, "背景工坊", 1080, 756, 0, 0, Ink).rectTransform;
-            Box(_panel, "Rule", 1020, 2, 0, 284, Bronze);
-            Label(_panel, $"背景工坊 · v{Plugin.PluginVersion}", -356, 342, 300, 28, true, true);
-            _updateButton = Box(_panel, "检查更新", 174, 42, -90, 342, Slate);
-            Click(_updateButton, UpdateClicked);
-            _updateTitle = Label(_updateButton.transform, "", 0, 0, 170, 18);
-            ActionButton(_panel, "打开文件夹", 82, 342, 142, Folder, true);
-            ActionButton(_panel, "刷新", 211, 342, 88, Open);
-            ActionButton(_panel, "恢复原版", 333, 342, 128, () => Change(c => c.SelectedFile = ""));
-            ActionButton(_panel, "关闭", 459, 342, 96, Close);
-            var path = _plugin.Folder;
-            Label(_panel, path.Length > 64 ? "…" + path.Substring(path.Length - 63) : path,
-                -201, 303, 610, 15, true);
-            _updateStatus = Label(_panel, "", 315, 303, 384, 15, false, true);
-            _updateStatus.alignment = TextAnchor.MiddleRight;
+            Click(scrim, Close).transition = Selectable.Transition.None;
+            var dock = new Vector2(.5f, 0);
+            var shadow = Box(root, "Shadow", 1154, 466, 0, 12, new Color(0, 0, 0, .32f)).rectTransform;
+            shadow.anchorMin = shadow.anchorMax = shadow.pivot = dock;
+            var panel = Box(root, "背景工坊", 1140, 452, 0, 22, Ink);
+            panel.raycastTarget = true;
+            _panel = panel.rectTransform;
+            _panel.anchorMin = _panel.anchorMax = _panel.pivot = dock;
+            WorkshopArt.Add(_panel, border: true);
+            Header();
             ShowUpdate();
             BuildGrid();
             Controls();
@@ -180,10 +212,27 @@ internal sealed class WorkshopUiController : MonoBehaviour
         catch (Exception e) { Close(); Plugin.Warn(e.ToString()); }
     }
 
+    private void Header()
+    {
+        const float y = 187;
+        var title = Label(_panel, "背景工坊", -489, y, 106, 24, true);
+        title.fontStyle = FontStyle.Bold;
+        title.color = new Color32(238, 194, 114, 255);
+        Pill(_panel, $"v{Plugin.PluginVersion}", -392, y, 74, Slate);
+        _updateStatus = Pill(_panel, "", -187, y, 308, Glass);
+        _updateButton = ActionButton(_panel, "检查更新", 48, y, 150, UpdateClicked);
+        _updateTitle = _updateButton.GetComponentInChildren<Text>();
+        ActionButton(_panel, "打开目录", 190, y, 110, Folder, true);
+        ActionButton(_panel, "刷新", 294, y, 74, Open);
+        ActionButton(_panel, "恢复原版", 398, y, 110, () => Change(c => c.SelectedFile = ""));
+        ActionButton(_panel, "收起", 503.5f, y, 77, Close);
+        Rule(151);
+    }
+
     private void ShowUpdate()
     {
         if (_modal == null) return;
-        _updateButton.color = _updateState == UpdateState.Available ? Bronze : Slate;
+        _updateButton.color = _updateState == UpdateState.Available ? new Color32(173, 104, 25, 255) : Slate;
         _updateTitle.text = _updateState switch
         {
             UpdateState.Checking => "检查中…",
@@ -193,6 +242,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
             _ => "检查更新"
         };
         _updateStatus.text = _updateMessage;
+        _updateStatus.transform.parent.gameObject.SetActive(_updateMessage.Length > 0);
     }
 
     private async void UpdateClicked()
@@ -227,16 +277,16 @@ internal sealed class WorkshopUiController : MonoBehaviour
                 if (check.ErrorMessage != null) throw new InvalidDataException(check.ErrorMessage);
                 _available = check.Available ? check : null;
                 _updateState = check.Available ? UpdateState.Available : UpdateState.UpToDate;
-                _updateMessage = check.Available ? $"发现 v{check.Manifest!.Version} · 点击更新" : "已是最新版本";
+                _updateMessage = check.Available ? "有新版本可用" : "已是最新版本";
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            _updateState = UpdateState.Idle;
-            _updateMessage = "";
+            return;
         }
         catch (Exception e)
         {
+            if (token.IsCancellationRequested) return;
             Plugin.Warn(e.Message);
             _updateState = UpdateState.Error;
             _updateMessage = "更新失败 · 点击重新检查";
@@ -254,72 +304,88 @@ internal sealed class WorkshopUiController : MonoBehaviour
         catch (Exception e) { Plugin.Warn(e.Message); }
     }
 
+    private const int RowStep = 232;
+
     private void BuildGrid()
     {
         var items = BackdropLibrary.Scan(_plugin.Folder);
         if (items.Count == 0)
         {
-            Label(_panel, "把 PNG、JPG、WebP 图片或 H.264 MP4 视频放入文件夹，然后点击「刷新」。",
-                0, 73, 1000, 22);
-            ActionButton(_panel, "打开文件夹", 0, 6, 200, Folder, true);
+            Label(_panel, "将 PNG、JPG、WebP 图片或 H.264 MP4 视频放入目录，然后点击「刷新」。",
+                0, 30, 1000, 20);
+            ActionButton(_panel, "打开目录", 0, -30, 160, Folder, true);
             return;
         }
-        var viewport = Box(_panel, "Gallery", 1020, 492, 0, 22, Color.clear).rectTransform;
+        var gallery = Box(_panel, "Gallery", 1084, 244, 0, 5, Color.clear);
+        gallery.raycastTarget = true;
+        var viewport = gallery.rectTransform;
         viewport.gameObject.AddComponent<RectMask2D>();
         var scroll = viewport.gameObject.AddComponent<ScrollRect>();
         scroll.horizontal = false;
         scroll.movementType = ScrollRect.MovementType.Clamped;
         scroll.scrollSensitivity = 42;
         scroll.viewport = viewport;
-        _content = Rect(viewport, "Cards", 1020, ((items.Count + 2) / 3) * 214 - 12);
+        _content = Rect(viewport, "Cards", 1084, 244 + (items.Count - 1) / 3 * RowStep);
         _content.anchorMin = _content.anchorMax = _content.pivot = new Vector2(.5f, 1);
         scroll.content = _content;
         var grid = _content.gameObject.AddComponent<GridLayoutGroup>();
-        grid.cellSize = new Vector2(332, 202);
-        grid.spacing = new Vector2(12, 12);
+        grid.padding = new RectOffset(0, 0, 13, 13);
+        grid.cellSize = new Vector2(350, 218);
+        grid.spacing = new Vector2(17, 14);
         grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
         grid.constraintCount = 3;
-        foreach (var item in items)
+        if (items.Count > 3)
         {
-            var frame = Box(_content, item.FileName, 332, 202, 0, 0, Slate);
-            Click(frame, () => Change(c => c.SelectedFile = item.FileName));
-            var body = Box(frame.transform, "Card", 326, 196, 0, 0, new Color(.1f, .125f, .18f));
-            var area = Box(body.transform, "Media", 326, 152, 0, 22, new Color(.045f, .055f, .09f));
-            RawImage? preview = null;
-            if (item.Kind == BackdropMediaKind.Video)
-            {
-                Icon(area.transform, true);
-                var badge = Box(area.transform, "Badge", 58, 26, -122, 52, Bronze);
-                Label(badge.transform, "MP4", 0, 0, 56, 15);
-            }
-            else
-            {
-                preview = Rect(area.transform, "Preview", 326, 152).gameObject.AddComponent<RawImage>();
-                preview.raycastTarget = false;
-                preview.enabled = false;
-            }
-            Label(body.transform, item.FileName, -33, -76, 234, 16, true);
-            Label(body.transform, Path.GetExtension(item.FileName).Substring(1).ToUpperInvariant(),
-                121, -76, 70, 14, false, true);
-            _cards.Add(new(item, frame, preview));
+            var track = Box(_panel, "Scroll", 6, 244, 554, 5, Slate);
+            track.raycastTarget = true;
+            var handle = Box(track.transform, "Handle", 0, 0, 0, 0, Gold);
+            var bar = track.gameObject.AddComponent<Scrollbar>();
+            bar.direction = Scrollbar.Direction.BottomToTop;
+            bar.handleRect = handle.rectTransform;
+            bar.targetGraphic = handle;
+            scroll.verticalScrollbar = bar;
         }
+        foreach (var item in items) AddCard(item);
     }
 
-    // Only queue visible rows. A closed or refreshed session can never publish a texture.
+    private void AddCard(BackdropItem item)
+    {
+        var frame = Rect(_content, "Card", 350, 218);
+        var glow = Box(frame, "Glow", 358, 226, 0, 0, new Color(1, .66f, .22f, .22f));
+        var body = Box(frame, "Media", 350, 218, 0, 0, Slate);
+        body.gameObject.AddComponent<Mask>().showMaskGraphic = true;
+        var preview = Rect(body.transform, "Preview", 350, 218).gameObject.AddComponent<RawImage>();
+        preview.raycastTarget = false;
+        preview.enabled = false;
+        GameObject? play = null;
+        if (item.Kind == BackdropMediaKind.Video)
+        {
+            play = Rect(body.transform, "Play", 32, 32).gameObject;
+            var art = play.AddComponent<WorkshopArt>();
+            art.raycastTarget = false;
+            art.Play = true;
+        }
+        var format = Path.GetExtension(item.FileName).Substring(1).ToUpperInvariant();
+        Pill(body.transform, format == "JPEG" ? "JPG" : format, 129, 83, 66, Glass);
+        var badge = Pill(body.transform, "使用中", -125, 83, 74, new Color(.04f, .27f, .27f, .94f));
+        Box(body.transform, "Gradient", 350, 58, 0, -80, Color.white, UiSprites.BottomGradient);
+        Label(body.transform, BackdropLibrary.DisplayName(item.FileName, 24), 0, -82, 316, 18, true);
+        var edge = Box(frame, "Edge", 350, 218, 0, 0, Color.white, UiSprites.RoundedBorder);
+        var button = Click(body, () => Change(c => c.SelectedFile = item.FileName), edge);
+        _cards.Add(new(item, preview, button, badge.transform.parent.gameObject, glow.gameObject, play));
+    }
+
+    // One pending decode at a time. Keep the current rows and a small look-ahead hot.
     private async void LoadVisible()
     {
-        int first = Math.Max(0, (int)(_content.anchoredPosition.y / 214)) * 3;
+        int first = Math.Max(0, (int)(_content.anchoredPosition.y / RowStep)) * 3;
         Card? next = null;
         for (int i = first; i < Math.Min(first + 12, _cards.Count); i++)
         {
             var card = _cards[i];
-            if (card.Preview == null || card.Failed) continue;
+            if (card.Failed) continue;
             if (card.Preview.texture == null) next ??= card;
-            else
-            {
-                _recent.Remove(card);
-                _recent.AddFirst(card);
-            }
+            else if (_recent.Remove(card)) _recent.AddFirst(card);
         }
         if (next == null) return;
         _reading = true;
@@ -327,59 +393,88 @@ internal sealed class WorkshopUiController : MonoBehaviour
         try
         {
             var item = next.Item;
-            string path = BackdropLibrary.ResolveSafeFile(_plugin.Folder, item.FileName)
+            var path = BackdropLibrary.ResolveSafeFile(_plugin.Folder, item.FileName)
                 ?? throw new FileNotFoundException(item.FileName);
+            if (item.Kind == BackdropMediaKind.Video)
+            {
+                _videoThumbs.Capture(path, token, texture => Publish(next, texture, token));
+                return;
+            }
             var bytes = await MediaDecoder.ReadBytesAsync(path, token);
             if (token.IsCancellationRequested) return;
-            if (_recent.Count >= 24)
-            {
-                var old = _recent.Last!.Value.Preview!;
-                _recent.RemoveLast();
-                _textures.Release(old.texture);
-                old.texture = null;
-                old.enabled = false;
-            }
-            var tex = MediaDecoder.CreateThumbnailTexture(bytes, item.Kind == BackdropMediaKind.WebP,
-                480, 270, item.FileName, _textures);
-            if (tex == null) { next.Failed = true; return; }
-            var preview = next.Preview!;
-            preview.texture = tex;
-            var uv = BackdropMath.ComputeStaticUv(326, 152, tex.width, tex.height,
-                BackdropFitMode.Cover, StaticMotionMode.None, 0);
-            preview.uvRect = new Rect(uv.X, uv.Y, uv.Width, uv.Height);
-            preview.enabled = true;
-            _recent.AddFirst(next);
+            Publish(next, MediaDecoder.CreateThumbnailTexture(bytes, item.Kind == BackdropMediaKind.WebP,
+                480, 270, item.FileName, _textures), token);
         }
         catch (Exception e)
         {
-            if (!token.IsCancellationRequested) { next.Failed = true; Plugin.Warn(e.Message); }
+            if (token.IsCancellationRequested) return;
+            Plugin.Warn(e.Message);
+            Publish(next, null, token);
         }
-        finally { if (!token.IsCancellationRequested) _reading = false; }
+    }
+
+    private void Publish(Card card, Texture2D? texture, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) { _textures.Release(texture); return; }
+        _reading = false;
+        if (texture == null)
+        {
+            card.Failed = true;
+            card.Play?.SetActive(false);
+            Label(card.Preview.transform.parent, "预览不可用", 0, 0, 180, 15);
+            return;
+        }
+        if (_recent.Count >= 24)
+        {
+            var old = _recent.Last!.Value;
+            _recent.RemoveLast();
+            _textures.Release(old.Preview.texture);
+            old.Preview.texture = null;
+            old.Preview.enabled = false;
+            old.Play?.SetActive(true);
+        }
+        var uv = BackdropMath.ComputeStaticUv(350, 218, texture.width, texture.height,
+            BackdropFitMode.Cover, StaticMotionMode.None, 0);
+        card.Preview.texture = texture;
+        card.Preview.uvRect = new Rect(uv.X, uv.Y, uv.Width, uv.Height);
+        card.Preview.enabled = true;
+        card.Play?.SetActive(false);
+        _recent.AddFirst(card);
     }
 
     private void Controls()
     {
-        Box(_panel, "Rule", 1020, 2, 0, -240, Bronze);
-        void Choice(string name, int x, int w, Func<bool> active, Action<BackdropConfig> change)
+        Rule(-141);
+        const float y = -181;
+        void Choice(Transform group, string name, int x, int w, Func<bool> active, Action<BackdropConfig> change)
         {
-            var face = ActionButton(_panel, name, x, -321, w, () => Change(change));
+            var face = ActionButton(group, name, x, 0, w, () => Change(change));
             _choices.Add((face, active));
         }
-        Label(_panel, "填充模式", -435, -271, 144, 17, true, true);
-        Choice("铺满裁剪", -444, 126, () => Config.FitMode == BackdropFitMode.Cover, c => c.FitMode = BackdropFitMode.Cover);
-        Choice("完整适应", -308, 126, () => Config.FitMode == BackdropFitMode.Contain, c => c.FitMode = BackdropFitMode.Contain);
-        Label(_panel, "静态微效", -118, -271, 144, 17, true, true);
-        _hint = Label(_panel, "", 16, -271, 207, 14, true);
-        Choice("静止", -145, 90, () => Config.StaticMotion == StaticMotionMode.None, c => c.StaticMotion = StaticMotionMode.None);
-        Choice("呼吸", -45, 90, () => Config.StaticMotion == StaticMotionMode.Breathing, c => c.StaticMotion = StaticMotionMode.Breathing);
-        Choice("视差", 55, 90, () => Config.StaticMotion == StaticMotionMode.Parallax, c => c.StaticMotion = StaticMotionMode.Parallax);
-        Label(_panel, "画面压暗", 240, -271, 144, 17, true, true);
-        _percent = Label(_panel, "", 478, -271, 74, 18);
-        var track = Box(_panel, "Opacity", 332, 42, 337, -321, Color.clear);
-        var rail = Box(track.transform, "Rail", 332, 5, 0, 0, Slate);
-        var fill = Box(rail.transform, "Fill", 0, 0, 0, 0, Bronze);
-        var handles = Rect(track.transform, "Handle area", 332, 26);
-        var knob = Box(handles, "Knob", 16, 0, 0, 0, Gold);
+
+        Label(_panel, "填充模式", -504, y, 76, 17, true, true);
+        var fit = Box(_panel, "Fit", 218, 42, -346, y, Glass).transform;
+        Choice(fit, "铺满裁剪", -53, 104, () => Config.FitMode == BackdropFitMode.Cover, c => c.FitMode = BackdropFitMode.Cover);
+        Choice(fit, "完整适应", 53, 104, () => Config.FitMode == BackdropFitMode.Contain, c => c.FitMode = BackdropFitMode.Contain);
+
+        Label(_panel, "静态微效", -145, y, 76, 17, true, true);
+        _hint = Label(_panel, "", -145, y - 21, 82, 12, true);
+        var motion = Box(_panel, "Motion", 222, 42, 16, y, Glass);
+        _motion = motion.gameObject.AddComponent<CanvasGroup>();
+        Choice(motion.transform, "静止", -72, 70, () => Config.StaticMotion == StaticMotionMode.None, c => c.StaticMotion = StaticMotionMode.None);
+        Choice(motion.transform, "呼吸", 0, 70, () => Config.StaticMotion == StaticMotionMode.Breathing, c => c.StaticMotion = StaticMotionMode.Breathing);
+        Choice(motion.transform, "视差", 72, 70, () => Config.StaticMotion == StaticMotionMode.Parallax, c => c.StaticMotion = StaticMotionMode.Parallax);
+
+        Label(_panel, "画面压暗", 226, y, 76, 17, true, true);
+        _percent = Label(_panel, "", 514, y, 56, 18);
+        _percent.alignment = TextAnchor.MiddleRight;
+        var track = Box(_panel, "Opacity", 216, 42, 379, y, Color.clear);
+        track.raycastTarget = true;
+        var rail = Box(track.transform, "Rail", 198, 6, 0, 0, Slate);
+        var fill = Box(rail.transform, "Fill", 0, 0, 0, 0, new Color32(217,149,48,255));
+        var handles = Rect(track.transform, "Handle area", 198, 18);
+        var knob = Box(handles, "Knob", 18, 0, 0, 0, Gold, UiSprites.Circle);
+        knob.raycastTarget = true;
         var slider = track.gameObject.AddComponent<Slider>();
         slider.fillRect = fill.rectTransform;
         slider.handleRect = knob.rectTransform;
@@ -400,15 +495,34 @@ internal sealed class WorkshopUiController : MonoBehaviour
 
     private void Highlight()
     {
-        foreach (var card in _cards) card.Frame.color = card.Item.FileName == Config.SelectedFile ? Gold : Slate;
+        foreach (var card in _cards)
+        {
+            bool active = card.Item.FileName == Config.SelectedFile;
+            card.Glow.SetActive(active);
+            card.Badge.SetActive(active);
+            var colors = card.Button.colors;
+            colors.colorMultiplier = 1;
+            colors.normalColor = colors.selectedColor = active ? Gold : new Color(.36f, .41f, .5f);
+            colors.highlightedColor = active ? new Color(1, .92f, .65f) : new Color(.85f, .65f, .36f);
+            colors.pressedColor = Bronze;
+            card.Button.colors = colors;
+        }
         foreach (var choice in _choices) choice.Face.color = choice.Active() ? Bronze : Slate;
         _percent.text = Mathf.RoundToInt(Config.DimOpacity * 100) + "%";
-        _hint.text = Config.SelectedFile.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)
-            ? "视频不使用微效" : Config.FitMode == BackdropFitMode.Contain ? "铺满裁剪时生效" : "";
+        bool video = Config.SelectedFile.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase);
+        _motion.alpha = video ? .42f : 1;
+        _motion.interactable = !video;
+        _hint.text = video ? "动态视频" : Config.FitMode == BackdropFitMode.Contain ? "仅铺满生效" : "";
     }
 
     private void Close()
     {
+        _videoThumbs.Cancel();
+        if (_updateState is UpdateState.Checking or UpdateState.Downloading)
+        {
+            _updateState = UpdateState.Idle;
+            _updateMessage = "";
+        }
         _session?.Cancel();
         _session?.Dispose();
         _session = null;
@@ -426,6 +540,6 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private void OnDestroy()
     {
         Close();
-        _dock.Reset();
+        _dock.Bind(null);
     }
 }

@@ -9,6 +9,22 @@ public sealed class FileTests : IDisposable
     private string FileAt(string name) => Path.Combine(_root, name);
     public void Dispose() => Directory.Delete(_root, true);
 
+    [Theory]
+    [InlineData("  Moon.river  .mp4", "Moon.river")]
+    [InlineData("Dawn", "Dawn")]
+    [InlineData("月河夜影.webp", "月河夜影")]
+    [InlineData("abcdefghijklmnopqrstuvwxy.jpg", "abcdefghijklmnopqrstuvw…")]
+    public void DisplayNameStripsOnlyExtensionAndTrims(string file, string expected) =>
+        Assert.Equal(expected, BackdropLibrary.DisplayName(file));
+
+    [Theory]
+    [InlineData("星尘秘境.png", 4, "星尘秘境")]
+    [InlineData("星尘秘境夜景.png", 4, "星尘秘…")]
+    [InlineData("星尘秘境.png", 3, "星尘秘境")]
+    [InlineData("夜空🌙漫游.mp4", 4, "夜空…")]
+    public void DisplayNameHonorsLimit(string file, int limit, string expected) =>
+        Assert.Equal(expected, BackdropLibrary.DisplayName(file, limit));
+
     [Fact]
     public void DefaultsAndCloneAreIndependent()
     {

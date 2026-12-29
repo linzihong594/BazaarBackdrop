@@ -11,6 +11,15 @@ public sealed record BackdropItem(string FileName, string FullPath, BackdropMedi
 
 public static class BackdropLibrary
 {
+    public static string DisplayName(string fileName, int maxLength = 24)
+    {
+        var name = Path.GetFileNameWithoutExtension(fileName).Trim();
+        if (maxLength < 4 || name.Length <= maxLength) return name;
+        int end = maxLength - 1;
+        if (char.IsHighSurrogate(name[end - 1])) end--;
+        return name.Substring(0, end) + "…";
+    }
+
     private static BackdropMediaKind? Kind(string name) => Path.GetExtension(name).ToLowerInvariant() switch
     {
         ".png" or ".jpg" or ".jpeg" => BackdropMediaKind.Image,

@@ -11,7 +11,8 @@ namespace BazaarBackdrop;
 [BepInPlugin("bazaar.backdrop.workshop", "背景工坊", Plugin.PluginVersion)]
 public sealed class Plugin : BaseUnityPlugin
 {
-    public const string PluginVersion = "0.1.0";
+    public const string PluginVersion = "0.1.1";
+    internal static WorkshopUiController? WorkshopUi { get; private set; }
     internal string PluginDllPath => Info.Location;
     private static Plugin? _instance;
     private readonly Harmony _patches = new("bazaar.backdrop.workshop");
@@ -33,13 +34,13 @@ public sealed class Plugin : BaseUnityPlugin
         DontDestroyOnLoad(_host);
         _background = _host.AddComponent<LobbyBackdropController>();
         _background.Init(this);
-        var ui = _host.AddComponent<WorkshopUiController>();
-        ui.Init(this);
+        WorkshopUi = _host.AddComponent<WorkshopUiController>();
+        WorkshopUi.Init(this);
         try { LobbyMenuEntryPatch.Install(_patches); }
         catch (Exception e) { Warn($"主菜单挂钩失败: {e.Message}"); }
         try { BppWorkshopDockPatch.Install(_patches); }
         catch (Exception e) { Warn($"使用独立工坊按钮: {e.Message}"); }
-        _host.AddComponent<SceneLifecycleCoordinator>().Init(_background, ui);
+        _host.AddComponent<SceneLifecycleCoordinator>().Init(_background, WorkshopUi);
     }
 
     public void SaveConfig(BackdropConfig config)
@@ -53,6 +54,8 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void OnDestroy()
     {
+        WorkshopUi = null;
+        UiSprites.Dispose();
         if (_host != null) Destroy(_host);
         _patches.UnpatchSelf();
         _instance = null;

@@ -5,15 +5,16 @@ using HarmonyLib;
 using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.UI;
+using static BazaarBackdrop.BppWorkshopDockPatch;
 
 namespace BazaarBackdrop;
 
 internal static class BppWorkshopDockPatch
 {
     private const string Prefix = "BazaarPlusPlus.Game.Settings.";
-    internal static Button? Book;
-    internal static object? Controller, Placement, Sprite;
-    internal static MethodInfo? Clone, CanvasSync, ButtonSync;
+    internal static Type ControllerType = null!;
+    internal static object MainMenu = null!, CollectionIcon = null!;
+    internal static MethodInfo CreatePlacement = null!, Clone = null!, SyncCanvas = null!, SyncController = null!;
     internal static bool Ready;
 
     internal static void Install(Harmony harmony)
@@ -30,106 +31,96 @@ internal static class BppWorkshopDockPatch
         var placement = Resolve("BppSettingsDockPlacement");
         var button = typeof(Button);
         var rect = typeof(RectTransform);
-        Placement = Method(placement.Name, "ForButton", typeof(string), id).Invoke(null,
-            new[] { "BazaarBackdrop_Workshop_MainMenu", Enum.Parse(id, "MainMenu") });
-        Sprite = Enum.Parse(sprite, "CollectionPanel");
+        MainMenu = Enum.Parse(id, "MainMenu");
+        CollectionIcon = Enum.Parse(sprite, "CollectionPanel");
+        CreatePlacement = Method(placement.Name, "ForButton", typeof(string), id);
         Clone = Method("BppNativeSettingsButtonClone", "FindOrCreate", button, placement, sprite);
-        CanvasSync = Method("BppPanelDockButtonsController", "SyncDockCanvas", rect);
-        ButtonSync = Method("BppPanelDockButtonsController", "SyncDockButtonPlacement");
+        ControllerType = Resolve("BppPanelDockButtonsController");
+        SyncCanvas = Method(ControllerType.Name, "SyncDockCanvas", rect);
+        SyncController = Method(ControllerType.Name, "SyncDockButtonPlacement");
         var layout = Method("BppDockButtonScreenLayout", "TryResolveAndApplyCollection",
             typeof(Button[]), button, rect, typeof(float), typeof(string).MakeByRefType(), rect, typeof(bool));
-        if (!CanvasSync.IsStatic)
-            harmony.Patch(CanvasSync, postfix: new HarmonyMethod(typeof(BppWorkshopDockPatch), nameof(Observe)));
         harmony.Patch(layout, postfix: new HarmonyMethod(typeof(BppWorkshopDockPatch), nameof(Postfix)));
         Ready = true;
     }
 
-    private static void Observe(object __instance) => Controller = __instance;
-
-    private static void Postfix(Button[] __0, Button __1, bool __result)
-    {
-        const string key = "BPP_DockButton_CollectionPanel_MainMenu";
-        var book = __1 != null && __1.name == key ? __1 :
-            __0 == null ? null : Array.Find(__0, button => button != null && button.name == key);
-        if (book != null) Book = __result ? book : null;
-    }
+    private static void Postfix(MethodBase __originalMethod, object __instance, bool __result,
+        Button[] __0, Button __1, RectTransform __2, float __3) =>
+        Plugin.WorkshopUi?.SyncBppDock(__originalMethod, __instance, __0, __1, __2, __3, __result);
 }
 
-internal sealed class WorkshopDockAnchor
+internal sealed class WorkshopDockAnchor(GameObject fallback, UnityAction open)
 {
-    private Button? _clone;
-    private bool _failed;
+    private Button? _entry, _gear;
+    private bool _failed, _syncing;
 
-    internal bool Place(Transform menu, UnityAction open)
+    internal void Bind(Transform? lobby)
     {
-        var book = BppWorkshopDockPatch.Book;
-        if (_failed || !BppWorkshopDockPatch.Ready || book == null || !book.isActiveAndEnabled)
+        var gear = lobby?.Find("MainCanvas/Right/Resources_Tabs_P/BtnContainer_Settings/Btn_Settings")
+            ?.GetComponent<Button>();
+        if (gear != _gear || lobby == null)
         {
-            Hide();
-            return false;
+            RemoveEntry();
+            _gear = gear;
+            _failed = false;
         }
+        if (lobby == null) return;
+        fallback.SetActive(true);
+        if (!Ready || gear == null) return;
         try
         {
-            if (_clone == null)
-            {
-                var gear = menu.Find("MainCanvas/Right/Resources_Tabs_P/BtnContainer_Settings/Btn_Settings")
-                    ?.GetComponent<Button>();
-                if (gear == null) return false;
-                var controller = BppWorkshopDockPatch.Controller;
-                var sync = BppWorkshopDockPatch.CanvasSync!;
-                if (!sync.IsStatic && controller == null) return false;
-                var result = BppWorkshopDockPatch.Clone!.Invoke(null, new object?[]
-                    { gear, BppWorkshopDockPatch.Placement, BppWorkshopDockPatch.Sprite });
-                if (result is not Button clone || clone == gear || clone == book) return false;
-                _clone = clone;
-                clone.onClick = new Button.ButtonClickedEvent();
-                clone.onClick.AddListener(open);
-                foreach (var icon in clone.GetComponentsInChildren<Image>(true))
-                    if (icon.name == "BPP_DockButtonIcon") icon.enabled = false;
-                WorkshopArt.Icon(clone.transform);
-                if (sync.Invoke(controller, new object[] { (RectTransform)clone.transform }) is false ||
-                    BppWorkshopDockPatch.ButtonSync!.Invoke(controller, null) is false)
-                    throw new InvalidOperationException("BPP 布局不可用");
-            }
-            // Follow the book in its own canvas, including resolution and UI scale changes.
-            var reference = (RectTransform)book.transform;
-            var rect = (RectTransform)_clone.transform;
-            if (reference.rect.height <= 0 || reference.rect.width <= 0 || !book.isActiveAndEnabled)
-            {
-                Hide();
-                return false;
-            }
-            if (rect.parent != reference.parent) rect.SetParent(reference.parent, false);
-            rect.anchorMin = reference.anchorMin;
-            rect.anchorMax = reference.anchorMax;
-            rect.pivot = reference.pivot;
-            rect.sizeDelta = reference.sizeDelta;
-            rect.localScale = reference.localScale;
-            rect.anchoredPosition = reference.anchoredPosition -
-                Vector2.up * (reference.rect.height * reference.localScale.y + 8);
-            _clone.interactable = true;
-            _clone.gameObject.SetActive(true);
-            return _clone.isActiveAndEnabled;
+            var controller = gear.GetComponent(ControllerType);
+            if (controller != null) SyncController.Invoke(controller, null);
         }
-        catch (Exception e)
+        catch (Exception e) { Fail(e); }
+    }
+
+    internal void Sync(MethodBase resolver, object layout, Button[] sceneButtons, Button gear,
+        RectTransform book, float gap, bool bookPlaced)
+    {
+        if (_failed || _syncing || gear != _gear || book.name != "BPP_DockButton_CollectionPanel_MainMenu") return;
+        _syncing = true;
+        try
         {
-            _failed = true;
-            Plugin.Warn($"BPP 工坊按钮定位失败: {e.GetBaseException().Message}");
-            Hide();
-            return false;
+            RectTransform? rect;
+            if (_entry == null)
+            {
+                var placement = CreatePlacement.Invoke(null, new object[] { "BazaarBackdrop_Workshop_MainMenu", MainMenu });
+                rect = (RectTransform?)Clone.Invoke(null, new object?[] { gear, placement, CollectionIcon });
+                if (rect == null || rect == book || rect == gear.transform) return;
+                _entry = rect.GetComponent<Button>();
+                _entry.onClick = new Button.ButtonClickedEvent();
+                _entry.onClick.AddListener(open);
+                foreach (var icon in rect.GetComponentsInChildren<Image>(true))
+                    if (icon.name == "BPP_DockButtonIcon") icon.enabled = false;
+                WorkshopArt.Add(rect, border: false);
+            }
+            else rect = (RectTransform)_entry.transform;
+            rect.sizeDelta = book.sizeDelta;
+            SyncCanvas.Invoke(gear.GetComponent(ControllerType), new object[] { rect });
+            bool placed = resolver.Invoke(layout, new object?[]
+                { sceneButtons, gear, rect, gap, null, bookPlaced ? book : null, false }) is true;
+            fallback.SetActive(!placed);
+            rect.gameObject.SetActive(placed);
         }
+        catch (Exception e) { Fail(e); }
+        finally { _syncing = false; }
     }
 
-    private void Hide()
+    private void Fail(Exception e)
     {
-        if (_clone != null) _clone.gameObject.SetActive(false);
+        _failed = true;
+        RemoveEntry();
+        fallback.SetActive(true);
+        Plugin.Warn($"BPP 工坊按钮定位失败: {e.GetBaseException().Message}");
     }
 
-    internal void Reset()
+    private void RemoveEntry()
     {
-        Hide();
-        if (_clone != null) UnityEngine.Object.Destroy(_clone.gameObject);
-        _clone = null;
-        _failed = false;
+        if (_entry == null) return;
+        _entry.gameObject.SetActive(false);
+        _entry.gameObject.name += "_Removed";
+        UnityEngine.Object.Destroy(_entry.gameObject);
+        _entry = null;
     }
 }

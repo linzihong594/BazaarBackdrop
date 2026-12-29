@@ -32,7 +32,7 @@ shutil.copyfile(sys.argv[1], dll)
 manifest = {
     "schemaVersion": 1, "version": version, "file": dll.name,
     "size": dll.stat().st_size, "sha256": hashlib.sha256(dll.read_bytes()).hexdigest(),
-    "notes": "支持在背景工坊内检查并下载更新，退出游戏后自动安装。"
+    "notes": "修复 BPP 原生圆形金框工坊按钮、全新底部鎏金工坊面板并新增 MP4 真实画面缩略图。"
 }
 feed = archive.parent / "backdrop-update.json"
 feed.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
