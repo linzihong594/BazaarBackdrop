@@ -13,6 +13,8 @@ public enum StaticMotionMode { None, Breathing, Parallax }
 
 public sealed class BackdropConfig
 {
+    public const string DefaultUpdateFeedUrl = "https://github.com/linzihong594/BazaarBackdrop/releases/latest/download/backdrop-update.json";
+    public string UpdateFeedUrl { get; set; } = DefaultUpdateFeedUrl;
     public string SelectedFile { get; set; } = "";
     public BackdropFitMode FitMode { get; set; }
     public StaticMotionMode StaticMotion { get; set; }
@@ -25,6 +27,7 @@ public sealed class BackdropConfig
 
     public void Normalize()
     {
+        if (!BackdropUpdater.IsValidFeedUrl(UpdateFeedUrl)) UpdateFeedUrl = DefaultUpdateFeedUrl;
         SelectedFile ??= "";
         if (!Enum.IsDefined(typeof(BackdropFitMode), FitMode)) FitMode = BackdropFitMode.Cover;
         if (!Enum.IsDefined(typeof(StaticMotionMode), StaticMotion)) StaticMotion = StaticMotionMode.None;

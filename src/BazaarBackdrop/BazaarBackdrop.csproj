@@ -2,6 +2,8 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <DebugType Condition="'$(Configuration)' == 'Release'">embedded</DebugType>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../BazaarBackdrop.Core/**/*.cs" Exclude="../BazaarBackdrop.Core/bin/**;../BazaarBackdrop.Core/obj/**" />

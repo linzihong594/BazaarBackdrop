@@ -204,3 +204,126 @@ public sealed class MathTests
         Assert.True(state.Probe(99));
     }
 }
+
+public sealed class UpdaterTests
+{
+    private const string Feed = "https://example.org/releases/latest/backdrop-update.json";
+    private const string Dll = "BazaarBackdrop.dll";
+    private static readonly string Hash = new('A', 64);
+
+    private static string Manifest(string version = "0.1.1", long size = 1024, string notes = " 更新说明 ") =>
+        System.Text.Json.JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1, version, file = Dll, size, sha256 = Hash, notes
+        });
+
+    [Fact]
+    public void ManifestNormalizesTextAndAcceptsSizeLimits()
+    {
+        var m = BackdropUpdater.ParseManifest(Manifest(" 0.1.1 "));
+        Assert.Equal(new UpdateManifest(1, "0.1.1", Dll, 1024, Hash.ToLowerInvariant(), "更新说明"), m);
+        var max = BackdropUpdater.ParseManifest(Manifest("1.2.3.4", 16 * 1024 * 1024, "  " + new string('中', 501)));
+        Assert.Equal(new string('中', 500), max.Notes);
+        Assert.Equal("1.2.3.4", max.Version);
+    }
+
+    [Theory]
+    [InlineData("schemaVersion\":1", "schemaVersion\":2")]
+    [InlineData("schemaVersion\":1", "schemaVersion\":\"1\"")]
+    [InlineData("BazaarBackdrop.dll", "../BazaarBackdrop.dll")]
+    [InlineData("BazaarBackdrop.dll", "BazaarBackdrop.DLL")]
+    [InlineData("AAAA", "AAAz")]
+    [InlineData("AAAA", "AAA")]
+    [InlineData("AAAA", "AAAAA")]
+    [InlineData("1024", "1023")]
+    [InlineData("1024", "16777217")]
+    [InlineData("1024", "999999999999999999999999999")]
+    [InlineData("1024", "1024.0")]
+    [InlineData("0.1.1", "1.2")]
+    [InlineData("0.1.1", "1.2.3.4.5")]
+    [InlineData("0.1.1", "v0.1.1")]
+    [InlineData("0.1.1", "1.+2.3")]
+    [InlineData("0.1.1", "2147483648.2.3")]
+    public void RejectsInvalidManifestFields(string from, string to) =>
+        Assert.Throws<InvalidDataException>(() => BackdropUpdater.ParseManifest(Manifest().Replace(from, to)));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("{}")]
+    [InlineData("[]")]
+    [InlineData("not json")]
+    [InlineData("{\"version\":")]
+    public void RejectsInvalidJson(string? json) =>
+        Assert.Throws<InvalidDataException>(() => BackdropUpdater.ParseManifest(json!));
+
+    [Theory]
+    [InlineData("0.1.0", "0.1.0.0", false)]
+    [InlineData("0.1.0.0", "0.1.0", false)]
+    [InlineData("0.1.0", "0.1.0.1", true)]
+    [InlineData("0.1.0", "0.1.1", true)]
+    [InlineData("0.1.0", "0.2.0", true)]
+    [InlineData("0.2.0", "0.1.9", false)]
+    [InlineData("0.9.0", "0.10.0", true)]
+    [InlineData("invalid", "1.0.0", false)]
+    [InlineData("0.1.0", "invalid", false)]
+    public void ComparesNumericVersions(string current, string latest, bool expected) =>
+        Assert.Equal(expected, BackdropUpdater.IsNewerVersion(current, latest));
+
+    [Fact]
+    public void ResolvesOnlyPluginSibling()
+    {
+        Assert.Equal("https://example.org/releases/latest/BazaarBackdrop.dll",
+            BackdropUpdater.ResolveDownloadUri(Feed, Dll).AbsoluteUri);
+        Assert.Throws<InvalidDataException>(() => BackdropUpdater.ResolveDownloadUri(Feed, "other.dll"));
+        Assert.Throws<InvalidDataException>(() => BackdropUpdater.ResolveDownloadUri(Feed, "../" + Dll));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    [InlineData("relative.json")]
+    [InlineData("https://")]
+    [InlineData("http://example.org/feed")]
+    [InlineData("https://user:pass@example.org/feed")]
+    [InlineData("https://@example.org/feed")]
+    [InlineData("https://example.org/feed?q=1")]
+    [InlineData("https://example.org/feed#part")]
+    public void InvalidFeedsAreRejectedAndReset(string? url)
+    {
+        var config = new BackdropConfig { UpdateFeedUrl = url! };
+        config.Normalize();
+        Assert.Equal(BackdropConfig.DefaultUpdateFeedUrl, config.UpdateFeedUrl);
+        Assert.Throws<InvalidDataException>(() => BackdropUpdater.ResolveDownloadUri(url!, Dll));
+    }
+
+    [Fact]
+    public void FeedSurvivesNormalizationAndClone()
+    {
+        var config = new BackdropConfig();
+        Assert.Equal(BackdropConfig.DefaultUpdateFeedUrl, config.UpdateFeedUrl);
+        config.UpdateFeedUrl = Feed;
+        config.Normalize();
+        var copy = config.Clone();
+        config.UpdateFeedUrl = "";
+        Assert.Equal(Feed, copy.UpdateFeedUrl);
+    }
+
+    [Fact]
+    public void EncodedHelperUsesVerifiedManifestAndGuardedReplacement()
+    {
+        var script = BackdropUpdater.BuildApplyScript();
+        var encoded = BackdropUpdater.EncodePowerShellCommand(script);
+        Assert.Equal(script, System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(encoded)));
+        foreach (var required in new[]
+        {
+            "$env:BBD_UPDATE_MANIFEST", "$env:BBD_UPDATE_HASH", "ToBase64String", "ReparsePoint",
+            "GetDirectoryName", "Get-Process -Id $m.waitPid", "AddSeconds(3600)", "Milliseconds 500",
+            "Get-FileHash", "SHA256", "-ine $m.expectedSha256", ".bak", "Copy($backup, $target",
+            "-lt 20", "Milliseconds 350", "^bazaar-backdrop-update-[0-9a-fA-F]{32}$", "Delete($manifestPath)"
+        }) Assert.Contains(required, script);
+        Assert.DoesNotContain("Stop-Process", script);
+        Assert.DoesNotContain("-Recurse", script);
+        Assert.True(script.IndexOf("Get-Process", StringComparison.Ordinal) < script.IndexOf("Get-FileHash", StringComparison.Ordinal));
+    }
+}

@@ -5,3 +5,4 @@ game-libs/
 .DS_Store
 *.user
 .vs/
+assets/presets/*.mp4

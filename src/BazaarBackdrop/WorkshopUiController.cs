@@ -30,6 +30,11 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private Font _font = null!;
     private Text _percent = null!, _hint = null!;
     private CancellationTokenSource? _session;
+    private Image _updateButton = null!;
+    private Text _updateTitle = null!, _updateStatus = null!;
+    private UpdateState _updateState;
+    private UpdateCheckResult? _available;
+    private string _updateMessage = "";
     private float _nextDock;
     private bool _reading, _legacy = true;
 
@@ -154,17 +159,89 @@ internal sealed class WorkshopUiController : MonoBehaviour
             scrim.rectTransform.anchorMax = Vector2.one;
             _panel = Box(scrim.transform, "背景工坊", 1080, 756, 0, 0, Ink).rectTransform;
             Box(_panel, "Rule", 1020, 2, 0, 284, Bronze);
-            Label(_panel, "背景工坊", -391, 339, 230, 30, true, true);
-            Label(_panel, _plugin.Folder, -15, 305, 982, 15, true);
-            ActionButton(_panel, "打开文件夹", 82, 336, 142, Folder, true);
-            ActionButton(_panel, "刷新", 211, 336, 88, Open);
-            ActionButton(_panel, "恢复原版", 333, 336, 128, () => Change(c => c.SelectedFile = ""));
-            ActionButton(_panel, "关闭", 459, 336, 96, Close);
+            Label(_panel, $"背景工坊 · v{Plugin.PluginVersion}", -356, 342, 300, 28, true, true);
+            _updateButton = Box(_panel, "检查更新", 174, 42, -90, 342, Slate);
+            Click(_updateButton, UpdateClicked);
+            _updateTitle = Label(_updateButton.transform, "", 0, 0, 170, 18);
+            ActionButton(_panel, "打开文件夹", 82, 342, 142, Folder, true);
+            ActionButton(_panel, "刷新", 211, 342, 88, Open);
+            ActionButton(_panel, "恢复原版", 333, 342, 128, () => Change(c => c.SelectedFile = ""));
+            ActionButton(_panel, "关闭", 459, 342, 96, Close);
+            var path = _plugin.Folder;
+            Label(_panel, path.Length > 64 ? "…" + path.Substring(path.Length - 63) : path,
+                -201, 303, 610, 15, true);
+            _updateStatus = Label(_panel, "", 315, 303, 384, 15, false, true);
+            _updateStatus.alignment = TextAnchor.MiddleRight;
+            ShowUpdate();
             BuildGrid();
             Controls();
             Highlight();
         }
         catch (Exception e) { Close(); Plugin.Warn(e.ToString()); }
+    }
+
+    private void ShowUpdate()
+    {
+        if (_modal == null) return;
+        _updateButton.color = _updateState == UpdateState.Available ? Bronze : Slate;
+        _updateTitle.text = _updateState switch
+        {
+            UpdateState.Checking => "检查中…",
+            UpdateState.Downloading => "下载中…",
+            UpdateState.Available => $"更新 v{_available!.Manifest!.Version}",
+            UpdateState.Ready => "更新已就绪",
+            _ => "检查更新"
+        };
+        _updateStatus.text = _updateMessage;
+    }
+
+    private async void UpdateClicked()
+    {
+        if (_session == null || _updateState is UpdateState.Checking or UpdateState.Downloading or UpdateState.Ready)
+            return;
+        var token = _session.Token;
+        var download = _updateState == UpdateState.Available;
+        _updateState = download ? UpdateState.Downloading : UpdateState.Checking;
+        _updateMessage = download ? "正在下载并校验…" : "正在检查更新…";
+        ShowUpdate();
+        try
+        {
+            if (download)
+            {
+                var result = await PluginUpdater.DownloadAndScheduleAsync(_available!.Manifest!,
+                    _available.DownloadUri!, _plugin.PluginDllPath, token);
+                // Preserve a successful launch even if Close ran before this continuation.
+                if (!result.Scheduled)
+                {
+                    token.ThrowIfCancellationRequested();
+                    Plugin.Warn(result.Message);
+                }
+                _updateState = result.Scheduled ? UpdateState.Ready : UpdateState.Error;
+                _updateMessage = result.Scheduled || result.Message == PluginUpdater.WindowsOnly
+                    ? result.Message : "更新失败 · 点击重新检查";
+            }
+            else
+            {
+                var check = await PluginUpdater.CheckAsync(Config.UpdateFeedUrl, Plugin.PluginVersion, token);
+                token.ThrowIfCancellationRequested();
+                if (check.ErrorMessage != null) throw new InvalidDataException(check.ErrorMessage);
+                _available = check.Available ? check : null;
+                _updateState = check.Available ? UpdateState.Available : UpdateState.UpToDate;
+                _updateMessage = check.Available ? $"发现 v{check.Manifest!.Version} · 点击更新" : "已是最新版本";
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            _updateState = UpdateState.Idle;
+            _updateMessage = "";
+        }
+        catch (Exception e)
+        {
+            Plugin.Warn(e.Message);
+            _updateState = UpdateState.Error;
+            _updateMessage = "更新失败 · 点击重新检查";
+        }
+        ShowUpdate();
     }
 
     private void Folder()

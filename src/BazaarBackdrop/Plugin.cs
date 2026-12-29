@@ -8,9 +8,11 @@ using UnityEngine;
 namespace BazaarBackdrop;
 
 [BepInDependency("BazaarPlusPlus", BepInDependency.DependencyFlags.SoftDependency)]
-[BepInPlugin("bazaar.backdrop.workshop", "背景工坊", "0.1.0")]
+[BepInPlugin("bazaar.backdrop.workshop", "背景工坊", Plugin.PluginVersion)]
 public sealed class Plugin : BaseUnityPlugin
 {
+    public const string PluginVersion = "0.1.0";
+    internal string PluginDllPath => Info.Location;
     private static Plugin? _instance;
     private readonly Harmony _patches = new("bazaar.backdrop.workshop");
     private GameObject _host = null!;
