@@ -724,7 +724,8 @@ internal sealed class WorkshopUiController : MonoBehaviour
         scroll.horizontal = false;
         scroll.vertical = true;
         scroll.movementType = ScrollRect.MovementType.Clamped;
-        scroll.scrollSensitivity = 42;
+        scroll.scrollSensitivity = 14f;
+        scroll.decelerationRate = 0.08f;
         scroll.viewport = viewport.rectTransform;
         int rows = (count + Columns - 1) / Columns;
         _content = Rect(viewport.transform, "Cards", 0, 2 * GridPadding + rows * RowStep - RowGap);

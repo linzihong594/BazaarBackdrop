@@ -1,4 +1,4 @@
-# 背景工坊 · BazaarBackdrop 0.1.5
+# 背景工坊 · BazaarBackdrop 0.1.6
 
 为《The Bazaar》主菜单和英雄选择大厅设置本地背景。适用于 Windows 版游戏和 BepInEx 5，可与 BazaarPlusPlus 一起使用。
 

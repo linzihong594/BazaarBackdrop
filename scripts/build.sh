@@ -32,7 +32,7 @@ shutil.copyfile(sys.argv[1], dll)
 manifest = {
     "schemaVersion": 1, "version": version, "file": dll.name,
     "size": dll.stat().st_size, "sha256": hashlib.sha256(dll.read_bytes()).hexdigest(),
-    "notes": "新增「在线图库」标签，支持游戏内流式下载动态背景、实时进度显示、SHA-256 校验与下载后一键应用。"
+    "notes": "降低图库滚轮步进与惯性阻尼，滑动更跟手；在线图库新增 4 套明日方舟风格动态背景。"
 }
 feed = archive.parent / "backdrop-update.json"
 feed.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
