@@ -32,7 +32,7 @@ shutil.copyfile(sys.argv[1], dll)
 manifest = {
     "schemaVersion": 1, "version": version, "file": dll.name,
     "size": dll.stat().st_size, "sha256": hashlib.sha256(dll.read_bytes()).hexdigest(),
-    "notes": "重新设计现代暗金玻璃面板边框，并修复切换背景时 BPP 书本按钮消失与工坊按钮跳动问题。"
+    "notes": "工坊面板改为屏幕居中并支持一键纯享预览，全面改用自动布局组件实现像素级对齐与统一字号。"
 }
 feed = archive.parent / "backdrop-update.json"
 feed.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

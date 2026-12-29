@@ -85,7 +85,8 @@ internal sealed class WorkshopUiController : MonoBehaviour
     private RectTransform _canvas = null!, _panel = null!, _content = null!;
     private GameObject? _modal;
     private Font _font = null!;
-    private Text _percent = null!, _hint = null!;
+    private Text _percent = null!;
+    private GameObject _scrim = null!, _shadow = null!, _peekBar = null!;
     private CancellationTokenSource? _session;
     private PointerButton _updateButton = null!;
     private Text _updateTitle = null!, _updateStatus = null!;
@@ -118,11 +119,11 @@ internal sealed class WorkshopUiController : MonoBehaviour
         scaler.referenceResolution = new Vector2(1760, 990);
         scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
         _canvas.gameObject.AddComponent<GraphicRaycaster>();
-        var button = Box(_canvas, "背景工坊", 52, 52, 0, 0, Ink, UiSprites.Circle);
+        var button = Box(_canvas, "背景工坊", Ink, UiSprites.Circle, 52, 52);
         var rect = button.rectTransform;
         rect.anchorMin = rect.anchorMax = Vector2.one;
         rect.anchoredPosition = new Vector2(-73f, -244f);
-        var ring = Box(rect, "Rim", 52, 52, 0, 0, new Color32(217,149,48,255), UiSprites.CircleRing);
+        var ring = Box(rect, "Rim", new Color32(217,149,48,255), UiSprites.CircleRing, 52, 52);
         WorkshopArt.Add(button.transform, border: false);
         Click(button, Toggle, ring);
         Dock = new WorkshopDockAnchor(button.gameObject, Toggle);
@@ -155,13 +156,27 @@ internal sealed class WorkshopUiController : MonoBehaviour
             try { if (Input.GetKeyDown(KeyCode.Escape)) { Close(); return; } }
             catch (Exception) { _legacy = false; }
         }
-        if (!_reading && _cards.Count > 0) LoadVisible();
+        if (_panel.gameObject.activeSelf && !_reading && _cards.Count > 0) LoadVisible();
     }
 
-    private static Image Box(Transform parent, string name, float w, float h, float x, float y,
-        Color color, Sprite? sprite = null)
+    private static void Stretch(RectTransform rect, float inset = 0)
     {
-        var image = Rect(parent, name, w, h, x, y).gameObject.AddComponent<Image>();
+        rect.anchorMin = Vector2.zero;
+        rect.anchorMax = Vector2.one;
+        rect.offsetMin = Vector2.one * inset;
+        rect.offsetMax = Vector2.one * -inset;
+    }
+
+    private static void Pin(RectTransform rect, Vector2 anchor, Vector2 position)
+    {
+        rect.anchorMin = rect.anchorMax = rect.pivot = anchor;
+        rect.anchoredPosition = position;
+    }
+
+    private static Image Box(Transform parent, string name, Color color, Sprite? sprite = null,
+        float width = 0, float height = 0)
+    {
+        var image = Rect(parent, name, width, height).gameObject.AddComponent<Image>();
         image.color = color;
         image.sprite = sprite ?? UiSprites.RoundedRect;
         if (image.sprite.border != Vector4.zero) image.type = Image.Type.Sliced;
@@ -187,43 +202,77 @@ internal sealed class WorkshopUiController : MonoBehaviour
         button.RefreshVisual();
     }
 
-    private Text Label(Transform parent, string label, float x, float y, float w, int size,
-        bool left = false, bool gold = false)
+    private static Image Layer(Transform parent, string name, Color color, Sprite sprite, float inset = 0)
     {
-        var text = Rect(parent, "Label", w, size + 14, x, y).gameObject.AddComponent<Text>();
+        var image = Box(parent, name, color, sprite);
+        Stretch(image.rectTransform, inset);
+        image.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+        return image;
+    }
+
+    private static LayoutElement Size(RectTransform rect, float width, float height)
+    {
+        var element = rect.gameObject.AddComponent<LayoutElement>();
+        element.minWidth = element.preferredWidth = width;
+        element.minHeight = element.preferredHeight = height;
+        // Horizontal groups control width only, so set the actual height as well.
+        rect.sizeDelta = new Vector2(width, height);
+        return element;
+    }
+
+    private static HorizontalLayoutGroup Row(RectTransform rect, float spacing)
+    {
+        var row = rect.gameObject.AddComponent<HorizontalLayoutGroup>();
+        row.childAlignment = TextAnchor.MiddleLeft;
+        row.childControlWidth = true;
+        row.childControlHeight = false;
+        row.childForceExpandWidth = row.childForceExpandHeight = false;
+        row.spacing = spacing;
+        return row;
+    }
+
+    private static void Spacer(Transform parent, float minimum)
+    {
+        var spacer = Rect(parent, "Spacer").gameObject.AddComponent<LayoutElement>();
+        spacer.minWidth = minimum;
+        spacer.flexibleWidth = 1;
+    }
+
+    private Text Label(Transform parent, string label, int size = 14,
+        TextAnchor alignment = TextAnchor.MiddleCenter, bool bold = false)
+    {
+        var rect = Rect(parent, "Label");
+        Stretch(rect);
+        var text = rect.gameObject.AddComponent<Text>();
         text.font = _font;
         text.fontSize = size;
-        text.resizeTextForBestFit = true;
-        text.resizeTextMinSize = 11;
-        text.resizeTextMaxSize = size;
-        text.horizontalOverflow = HorizontalWrapMode.Wrap;
+        text.fontStyle = bold ? FontStyle.Bold : FontStyle.Normal;
+        text.resizeTextForBestFit = false;
+        text.horizontalOverflow = HorizontalWrapMode.Overflow;
+        text.verticalOverflow = VerticalWrapMode.Overflow;
         text.supportRichText = false;
-        text.alignment = left ? TextAnchor.MiddleLeft : TextAnchor.MiddleCenter;
+        text.alignment = alignment;
         text.text = label;
-        text.color = gold ? Gold : new Color(.94f, .93f, .89f);
+        text.color = new Color(.94f, .93f, .89f);
         text.raycastTarget = false;
         return text;
     }
 
-    private PointerButton ActionButton(Transform parent, string title, float x, float y, float width,
-        Action action, bool accent = false)
+    private PointerButton ActionButton(Transform parent, string title, float width,
+        Action action, bool accent = false, float height = 34)
     {
-        var face = Box(parent, title, width, 36, x, y, accent ? Bronze : Slate);
-        var button = Click(face, action);
-        Box(face.transform, "Edge", width, 36, 0, 0, Edge,
-            UiSprites.RoundedBorder);
-        Label(face.transform, title, 0, 0, width - 8, 16);
-        return button;
+        var face = Box(parent, title, accent ? Bronze : Slate);
+        Size(face.rectTransform, width, height);
+        Layer(face.transform, "Edge", Edge, UiSprites.RoundedBorder);
+        Label(face.transform, title);
+        return Click(face, action);
     }
 
-    private Text Pill(Transform parent, string title, float x, float y, float width, Color color)
+    private static void Rule(Transform parent)
     {
-        var face = Box(parent, "Badge", width, 26, x, y, color);
-        return Label(face.transform, title, 0, 0, width - 8, 14, gold: true);
+        var rule = Box(parent, "Rule", new Color(.87f, .73f, .47f, .24f), UiSprites.CenterGleam);
+        Size(rule.rectTransform, 0, 1.5f);
     }
-
-    private void Rule(float y) =>
-        Box(_panel, "Rule", 1092, 1.5f, 0, y, new Color(.87f, .73f, .47f, .22f), UiSprites.CenterGleam);
 
     private void Toggle()
     {
@@ -241,56 +290,105 @@ internal sealed class WorkshopUiController : MonoBehaviour
             _session = new();
             var root = Rect(_canvas, "Workshop");
             _modal = root.gameObject;
-            root.anchorMin = Vector2.zero;
-            root.anchorMax = Vector2.one;
+            Stretch(root);
             // Siblings keep clicks on the panel from bubbling up to the dismiss button.
-            var scrim = Box(root, "Scrim", 0, 0, 0, 0, new Color(0, 0, 0, .08f));
-            scrim.rectTransform.anchorMin = Vector2.zero;
-            scrim.rectTransform.anchorMax = Vector2.one;
+            var scrim = Box(root, "Scrim", new Color(0, 0, 0, .36f));
+            scrim.sprite = null;
+            scrim.type = Image.Type.Simple;
+            Stretch(scrim.rectTransform);
             Click(scrim, Close).EnableHover = false;
-            var dock = new Vector2(.5f, 0);
-            var shadow = Box(root, "SoftShadow", 1184, 500, 0, 6,
-                new Color(0, 0, 0, .58f), UiSprites.SoftShadow).rectTransform;
-            shadow.anchorMin = shadow.anchorMax = shadow.pivot = dock;
-            var panel = Box(root, "Panel", 1148, 464, 0, 24,
-                new Color(.047f, .058f, .094f, .91f), UiSprites.PanelRect);
+            _scrim = scrim.gameObject;
+            var center = new Vector2(.5f, .5f);
+            var shadow = Box(root, "SoftShadow", new Color(0, 0, 0, .62f), UiSprites.SoftShadow, 1180, 532);
+            Pin(shadow.rectTransform, center, new Vector2(0, -4));
+            _shadow = shadow.gameObject;
+            var panel = Box(root, "Panel", new Color(.051f, .063f, .098f, .94f), UiSprites.PanelRect, 1140, 492);
             panel.raycastTarget = true;
             _panel = panel.rectTransform;
-            _panel.anchorMin = _panel.anchorMax = _panel.pivot = dock;
+            Pin(_panel, center, Vector2.zero);
             panel.gameObject.AddComponent<Mask>().showMaskGraphic = true;
             var top = new Vector2(.5f, 1);
-            var sheen = Box(_panel, "TopSheen", 1144, 56, 0, -2,
-                new Color(1, .94f, .82f, .055f), UiSprites.TopSheen).rectTransform;
-            sheen.anchorMin = sheen.anchorMax = sheen.pivot = top;
-            Box(_panel, "PanelBorder", 1148, 464, 0, 0, new Color(.87f, .73f, .47f, .42f), UiSprites.PanelBorder);
-            Box(_panel, "InnerHairline", 1144, 460, 0, 0, new Color(1, 1, 1, .05f), UiSprites.PanelBorder);
-            var gleam = Box(_panel, "CenterGleam", 360, 2, 0, -1,
-                new Color(.96f, .83f, .56f, .72f), UiSprites.CenterGleam).rectTransform;
-            gleam.anchorMin = gleam.anchorMax = top;
-            Header();
+            var sheen = Layer(_panel, "TopSheen", new Color(1, .94f, .82f, .055f), UiSprites.TopSheen).rectTransform;
+            Pin(sheen, top, new Vector2(0, -2));
+            sheen.anchorMin = Vector2.up;
+            sheen.anchorMax = Vector2.one;
+            sheen.sizeDelta = new Vector2(-4, 56);
+            Layer(_panel, "PanelBorder", new Color(.87f, .73f, .47f, .42f), UiSprites.PanelBorder);
+            Layer(_panel, "InnerHairline", new Color(1, 1, 1, .05f), UiSprites.PanelBorder, 2);
+            var gleam = Layer(_panel, "CenterGleam", new Color(.96f, .83f, .56f, .72f), UiSprites.CenterGleam);
+            Pin(gleam.rectTransform, top, Vector2.zero);
+            gleam.rectTransform.sizeDelta = new Vector2(360, 2);
+
+            var content = Rect(_panel, "ContentRoot");
+            Stretch(content);
+            content.offsetMin = new Vector2(28, 24);
+            content.offsetMax = new Vector2(-28, -24);
+            var layout = content.gameObject.AddComponent<VerticalLayoutGroup>();
+            layout.padding = new RectOffset(0, 0, 0, 0);
+            layout.spacing = 12;
+            layout.childAlignment = TextAnchor.UpperCenter;
+            layout.childControlWidth = layout.childControlHeight = true;
+            layout.childForceExpandWidth = true;
+            layout.childForceExpandHeight = false;
+            Header(content);
+            Rule(content);
+            BuildGrid(content);
+            Rule(content);
+            Controls(content);
+
+            var pill = Box(root, "PeekBar", Ink, UiSprites.RoundedRect, 164, 40);
+            Pin(pill.rectTransform, new Vector2(.5f, 0), new Vector2(0, 28));
+            Layer(pill.transform, "Edge", Gold, UiSprites.RoundedBorder);
+            Label(pill.transform, "返回背景工坊").color = Gold;
+            Click(pill, () => SetPeek(false));
+            _peekBar = pill.gameObject;
+            _peekBar.SetActive(false);
             ShowUpdate();
-            BuildGrid();
-            Controls();
             Highlight();
+            Rebuild();
         }
         catch (Exception e) { Close(); Plugin.Warn(e.ToString()); }
     }
 
-    private void Header()
+    private void Rebuild()
     {
-        const float y = 187;
-        var title = Label(_panel, "背景工坊", -489, y, 106, 24, true);
-        title.fontStyle = FontStyle.Bold;
-        title.color = new Color32(238, 194, 114, 255);
-        Pill(_panel, $"v{Plugin.PluginVersion}", -392, y, 74, Slate);
-        _updateStatus = Pill(_panel, "", -187, y, 308, Glass);
-        _updateButton = ActionButton(_panel, "检查更新", 48, y, 150, UpdateClicked);
+        Canvas.ForceUpdateCanvases();
+        LayoutRebuilder.ForceRebuildLayoutImmediate(_panel);
+    }
+
+    private void SetPeek(bool peek)
+    {
+        _scrim.SetActive(!peek);
+        _shadow.SetActive(!peek);
+        _panel.gameObject.SetActive(!peek);
+        _peekBar.SetActive(peek);
+        if (!peek) Rebuild();
+    }
+
+    private void Header(Transform parent)
+    {
+        var header = Rect(parent, "Header");
+        Size(header, 0, 44);
+        Row(header, 10);
+        var title = Label(header, "背景工坊", 22, TextAnchor.MiddleLeft, true);
+        Size(title.rectTransform, 96, 36);
+        title.color = new Color32(240, 200, 124, 255);
+        var version = Box(header, "Version", Slate);
+        Size(version.rectTransform, 58, 24);
+        Label(version.transform, $"v{Plugin.PluginVersion}", 12, bold: true).color = new Color(.84f, .87f, .92f, .88f);
+        var status = Box(header, "UpdateStatus", Glass);
+        Size(status.rectTransform, 188, 26);
+        _updateStatus = Label(status.transform, "", 13);
+        _updateStatus.color = Gold;
+        status.gameObject.SetActive(_updateMessage.Length > 0);
+        Spacer(header, 12);
+        _updateButton = ActionButton(header, "检查更新", 104, UpdateClicked);
         _updateTitle = _updateButton.GetComponentInChildren<Text>();
-        ActionButton(_panel, "打开目录", 190, y, 110, Folder, true);
-        ActionButton(_panel, "刷新", 294, y, 74, Open);
-        ActionButton(_panel, "恢复原版", 398, y, 110, () => Change(c => c.SelectedFile = ""));
-        ActionButton(_panel, "收起", 503.5f, y, 77, Close);
-        Rule(151);
+        ActionButton(header, "预览", 64, () => SetPeek(true));
+        ActionButton(header, "打开目录", 96, Folder, true);
+        ActionButton(header, "刷新", 64, Open);
+        ActionButton(header, "恢复原版", 96, () => Change(c => c.SelectedFile = ""));
+        ActionButton(header, "关闭", 64, Close);
     }
 
     private void ShowUpdate()
@@ -306,7 +404,11 @@ internal sealed class WorkshopUiController : MonoBehaviour
             _ => "检查更新"
         };
         _updateStatus.text = _updateMessage;
-        _updateStatus.transform.parent.gameObject.SetActive(_updateMessage.Length > 0);
+        var badge = _updateStatus.transform.parent.gameObject;
+        bool visible = _updateMessage.Length > 0;
+        if (badge.activeSelf == visible) return;
+        badge.SetActive(visible);
+        Rebuild();
     }
 
     private async void UpdateClicked()
@@ -331,8 +433,9 @@ internal sealed class WorkshopUiController : MonoBehaviour
                     Plugin.Warn(result.Message);
                 }
                 _updateState = result.Scheduled ? UpdateState.Ready : UpdateState.Error;
-                _updateMessage = result.Scheduled || result.Message == PluginUpdater.WindowsOnly
-                    ? result.Message : "更新失败 · 点击重新检查";
+                _updateMessage = result.Scheduled ? "已就绪 · 退出游戏后更新"
+                    : result.Message == PluginUpdater.WindowsOnly ? "自动更新仅支持 Windows"
+                    : "更新失败 · 点击重新检查";
             }
             else
             {
@@ -368,57 +471,78 @@ internal sealed class WorkshopUiController : MonoBehaviour
         catch (Exception e) { Plugin.Warn(e.Message); }
     }
 
-    private const int RowStep = 232;
+    private const int Columns = 3, CardWidth = 350, CardHeight = 218, MediaInset = 4;
+    private const int RowGap = 16, RowStep = CardHeight + RowGap, GridPadding = 28;
 
-    private void BuildGrid()
+    private void BuildGrid(Transform parent)
     {
+        var gallery = Rect(parent, "Gallery");
+        Size(gallery, 0, 290).flexibleHeight = 1;
         var items = BackdropLibrary.Scan(_plugin.Folder);
         if (items.Count == 0)
         {
-            Label(_panel, "将 PNG、JPG、WebP 图片或 H.264 MP4 视频放入目录，然后点击「刷新」。",
-                0, 30, 1000, 20);
-            ActionButton(_panel, "打开目录", 0, -30, 160, Folder, true);
+            var empty = gallery.gameObject.AddComponent<VerticalLayoutGroup>();
+            empty.childAlignment = TextAnchor.MiddleCenter;
+            empty.childControlWidth = empty.childControlHeight = true;
+            empty.childForceExpandWidth = empty.childForceExpandHeight = false;
+            empty.spacing = 12;
+            Label(gallery, "将 PNG、JPG、WebP 图片或 H.264 MP4 视频放入目录，然后点击「刷新」。");
+            ActionButton(gallery, "打开目录", 96, Folder, true);
             return;
         }
-        var gallery = Box(_panel, "Gallery", 1102, 244, 0, 5, Color.clear);
-        gallery.raycastTarget = true;
-        var viewport = gallery.rectTransform;
+
+        var viewport = Box(gallery, "Viewport", Color.clear);
+        Stretch(viewport.rectTransform);
+        viewport.raycastTarget = true;
         viewport.gameObject.AddComponent<RectMask2D>();
-        var scroll = viewport.gameObject.AddComponent<ScrollRect>();
+        var scroll = gallery.gameObject.AddComponent<ScrollRect>();
         scroll.horizontal = false;
+        scroll.vertical = true;
         scroll.movementType = ScrollRect.MovementType.Clamped;
         scroll.scrollSensitivity = 42;
-        scroll.viewport = viewport;
-        _content = Rect(viewport, "Cards", 1084, 244 + (items.Count - 1) / 3 * RowStep);
-        _content.anchorMin = _content.anchorMax = _content.pivot = new Vector2(.5f, 1);
+        scroll.viewport = viewport.rectTransform;
+        int rows = (items.Count + Columns - 1) / Columns;
+        _content = Rect(viewport.transform, "Cards", 0, 2 * GridPadding + rows * RowStep - RowGap);
+        _content.anchorMin = Vector2.up;
+        _content.anchorMax = Vector2.one;
+        _content.pivot = new Vector2(.5f, 1);
         scroll.content = _content;
         var grid = _content.gameObject.AddComponent<GridLayoutGroup>();
-        grid.padding = new RectOffset(0, 0, 13, 13);
-        grid.cellSize = new Vector2(350, 218);
-        grid.spacing = new Vector2(17, 14);
+        grid.padding = new RectOffset(0, 0, GridPadding, GridPadding);
+        grid.cellSize = new Vector2(CardWidth, CardHeight);
+        grid.spacing = new Vector2(17, RowGap);
+        grid.childAlignment = TextAnchor.UpperCenter;
         grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
-        grid.constraintCount = 3;
-        if (items.Count > 3)
+        grid.constraintCount = Columns;
+        foreach (var item in items) AddCard(item);
+        if (rows > 1)
         {
-            var track = Box(_panel, "Scroll", 6, 244, 554, 5, Slate);
+            var track = Box(gallery, "Scroll", Slate);
+            var rect = track.rectTransform;
+            rect.anchorMin = Vector2.right;
+            rect.anchorMax = Vector2.one;
+            rect.pivot = new Vector2(1, .5f);
+            rect.sizeDelta = new Vector2(5, -24);
+            rect.anchoredPosition = new Vector2(-2, 0);
             track.raycastTarget = true;
-            var handle = Box(track.transform, "Handle", 0, 0, 0, 0, Gold);
+            var handle = Box(track.transform, "Handle", Gold);
             var bar = track.gameObject.AddComponent<Scrollbar>();
             bar.direction = Scrollbar.Direction.BottomToTop;
             bar.handleRect = handle.rectTransform;
             bar.targetGraphic = handle;
             scroll.verticalScrollbar = bar;
         }
-        foreach (var item in items) AddCard(item);
     }
 
     private void AddCard(BackdropItem item)
     {
-        var frame = Rect(_content, "Card", 350, 218);
-        var glow = Box(frame, "Glow", 368, 236, 0, 0, new Color(.95f, .77f, .42f, .24f), UiSprites.SoftShadow);
-        var body = Box(frame, "Media", 350, 218, 0, 0, Slate);
+        var frame = Rect(_content, "Card");
+        var glow = Layer(frame, "Glow", new Color(.95f, .77f, .42f, .24f), UiSprites.SoftShadow);
+        var body = Box(frame, "Media", Slate);
+        Stretch(body.rectTransform, MediaInset);
         body.gameObject.AddComponent<Mask>().showMaskGraphic = true;
-        var preview = Rect(body.transform, "Preview", 350, 218).gameObject.AddComponent<RawImage>();
+        var preview = Rect(body.transform, "Preview").gameObject.AddComponent<RawImage>();
+        Stretch(preview.rectTransform);
         preview.raycastTarget = false;
         preview.enabled = false;
         GameObject? play = null;
@@ -430,19 +554,32 @@ internal sealed class WorkshopUiController : MonoBehaviour
             art.Play = true;
         }
         var format = Path.GetExtension(item.FileName).Substring(1).ToUpperInvariant();
-        Pill(body.transform, format == "JPEG" ? "JPG" : format, 129, 83, 66, Glass);
-        var badge = Pill(body.transform, "使用中", -125, 83, 74, new Color(.34f, .21f, .09f, .94f));
-        Box(body.transform, "Gradient", 350, 58, 0, -80, Color.white, UiSprites.BottomGradient);
-        Label(body.transform, BackdropLibrary.DisplayName(item.FileName, 24), 0, -82, 316, 18, true);
-        var edge = Box(frame, "Edge", 350, 218, 0, 0, Color.white, UiSprites.RoundedBorder);
+        var type = Box(body.transform, "Format", Glass, UiSprites.RoundedRect, 52, 24);
+        Pin(type.rectTransform, Vector2.one, new Vector2(-12, -12));
+        Label(type.transform, format == "JPEG" ? "JPG" : format, 12, bold: true).color = Gold;
+        var badge = Box(body.transform, "Active", new Color(.34f, .21f, .09f, .94f), UiSprites.RoundedRect, 64, 24);
+        Pin(badge.rectTransform, Vector2.up, new Vector2(12, -12));
+        Label(badge.transform, "使用中", 12, bold: true).color = Gold;
+        var gradient = Box(body.transform, "Gradient", Color.white, UiSprites.BottomGradient, 0, 56).rectTransform;
+        gradient.anchorMin = Vector2.zero;
+        gradient.anchorMax = Vector2.right;
+        gradient.pivot = new Vector2(.5f, 0);
+        gradient.anchoredPosition = Vector2.zero;
+        var title = Label(body.transform, BackdropLibrary.DisplayName(item.FileName, 24), 15, TextAnchor.MiddleLeft);
+        var caption = title.rectTransform;
+        caption.anchorMin = caption.pivot = Vector2.zero;
+        caption.anchorMax = Vector2.right;
+        caption.offsetMin = new Vector2(14, 10);
+        caption.offsetMax = new Vector2(-14, 34);
+        var edge = Layer(frame, "Edge", Color.white, UiSprites.RoundedBorder, MediaInset);
         var button = Click(body, () => Change(c => c.SelectedFile = item.FileName), edge);
-        _cards.Add(new(item, preview, button, badge.transform.parent.gameObject, glow.gameObject, play));
+        _cards.Add(new(item, preview, button, badge.gameObject, glow.gameObject, play));
     }
 
     // One pending decode at a time. Keep the current rows and a small look-ahead hot.
     private async void LoadVisible()
     {
-        int first = Math.Max(0, (int)(_content.anchoredPosition.y / RowStep)) * 3;
+        int first = Math.Max(0, (int)((_content.anchoredPosition.y - GridPadding) / RowStep)) * Columns;
         Card? next = null;
         for (int i = first; i < Math.Min(first + 12, _cards.Count); i++)
         {
@@ -485,7 +622,7 @@ internal sealed class WorkshopUiController : MonoBehaviour
         {
             card.Failed = true;
             card.Play?.SetActive(false);
-            Label(card.Preview.transform.parent, "预览不可用", 0, 0, 180, 15);
+            Label(card.Preview.transform.parent, "预览不可用", 15);
             return;
         }
         if (_recent.Count >= 24)
@@ -497,7 +634,8 @@ internal sealed class WorkshopUiController : MonoBehaviour
             old.Preview.enabled = false;
             old.Play?.SetActive(true);
         }
-        var uv = BackdropMath.ComputeStaticUv(350, 218, texture.width, texture.height,
+        var uv = BackdropMath.ComputeStaticUv(CardWidth - 2 * MediaInset, CardHeight - 2 * MediaInset,
+            texture.width, texture.height,
             BackdropFitMode.Cover, StaticMotionMode.None, 0);
         card.Preview.texture = texture;
         card.Preview.uvRect = new Rect(uv.X, uv.Y, uv.Width, uv.Height);
@@ -506,38 +644,64 @@ internal sealed class WorkshopUiController : MonoBehaviour
         _recent.AddFirst(card);
     }
 
-    private void Controls()
+    private static RectTransform Segments(Transform parent, string name, float width)
     {
-        Rule(-141);
-        const float y = -181;
-        void Choice(Transform group, string name, int x, int w, Func<bool> active, Action<BackdropConfig> change)
+        var box = Box(parent, name, Glass).rectTransform;
+        Size(box, width, 38);
+        Layer(box, "Edge", Edge, UiSprites.RoundedBorder);
+        var row = Row(box, 4);
+        row.padding = new RectOffset(4, 4, 4, 4);
+        row.childAlignment = TextAnchor.MiddleCenter;
+        return box;
+    }
+
+    private void Controls(Transform parent)
+    {
+        var footer = Rect(parent, "Footer");
+        Size(footer, 0, 48);
+        Row(footer, 0);
+
+        RectTransform Group(string name)
         {
-            var face = ActionButton(group, name, x, 0, w, () => Change(change));
+            var group = Rect(footer, name, 0, 38);
+            Row(group, 12);
+            var label = Label(group, name, 14, TextAnchor.MiddleLeft);
+            label.color = Gold;
+            Size(label.rectTransform, 64, 36);
+            return group;
+        }
+
+        void Choice(Transform group, string name, int width, Func<bool> active, Action<BackdropConfig> change)
+        {
+            var face = ActionButton(group, name, width, () => Change(change), height: 30);
             _choices.Add((face, active));
         }
 
-        Label(_panel, "填充模式", -504, y, 76, 17, true, true);
-        var fit = Box(_panel, "Fit", 218, 42, -346, y, Glass).transform;
-        Choice(fit, "铺满裁剪", -53, 104, () => Config.FitMode == BackdropFitMode.Cover, c => c.FitMode = BackdropFitMode.Cover);
-        Choice(fit, "完整适应", 53, 104, () => Config.FitMode == BackdropFitMode.Contain, c => c.FitMode = BackdropFitMode.Contain);
+        var fit = Segments(Group("填充模式"), "Fit", 196);
+        Choice(fit, "铺满裁剪", 92, () => Config.FitMode == BackdropFitMode.Cover, c => c.FitMode = BackdropFitMode.Cover);
+        Choice(fit, "完整适应", 92, () => Config.FitMode == BackdropFitMode.Contain, c => c.FitMode = BackdropFitMode.Contain);
 
-        Label(_panel, "静态微效", -145, y, 76, 17, true, true);
-        _hint = Label(_panel, "", -145, y - 21, 82, 12, true);
-        var motion = Box(_panel, "Motion", 222, 42, 16, y, Glass);
+        Spacer(footer, 16);
+        var motion = Segments(Group("静态微效"), "Motion", 202);
         _motion = motion.gameObject.AddComponent<CanvasGroup>();
-        Choice(motion.transform, "静止", -72, 70, () => Config.StaticMotion == StaticMotionMode.None, c => c.StaticMotion = StaticMotionMode.None);
-        Choice(motion.transform, "呼吸", 0, 70, () => Config.StaticMotion == StaticMotionMode.Breathing, c => c.StaticMotion = StaticMotionMode.Breathing);
-        Choice(motion.transform, "视差", 72, 70, () => Config.StaticMotion == StaticMotionMode.Parallax, c => c.StaticMotion = StaticMotionMode.Parallax);
+        Choice(motion, "静止", 62, () => Config.StaticMotion == StaticMotionMode.None, c => c.StaticMotion = StaticMotionMode.None);
+        Choice(motion, "呼吸", 62, () => Config.StaticMotion == StaticMotionMode.Breathing, c => c.StaticMotion = StaticMotionMode.Breathing);
+        Choice(motion, "视差", 62, () => Config.StaticMotion == StaticMotionMode.Parallax, c => c.StaticMotion = StaticMotionMode.Parallax);
 
-        Label(_panel, "画面压暗", 226, y, 76, 17, true, true);
-        _percent = Label(_panel, "", 514, y, 56, 18);
-        _percent.alignment = TextAnchor.MiddleRight;
-        var track = Box(_panel, "Opacity", 216, 42, 379, y, Color.clear);
+        Spacer(footer, 16);
+        var dim = Group("画面压暗");
+        var track = Box(dim, "Opacity", Color.clear);
+        Size(track.rectTransform, 188, 36);
         track.raycastTarget = true;
-        var rail = Box(track.transform, "Rail", 198, 6, 0, 0, Slate);
-        var fill = Box(rail.transform, "Fill", 0, 0, 0, 0, new Color32(217,149,48,255));
-        var handles = Rect(track.transform, "Handle area", 198, 18);
-        var knob = Box(handles, "Knob", 18, 0, 0, 0, Gold, UiSprites.Circle);
+        _percent = Label(dim, "", 14, TextAnchor.MiddleRight);
+        Size(_percent.rectTransform, 42, 36);
+        const int diameter = 16;
+        var rail = Box(track.transform, "Rail", Slate, UiSprites.RoundedRect, -diameter, 6);
+        var handles = Rect(track.transform, "Handle area", -diameter, diameter);
+        rail.rectTransform.anchorMin = handles.anchorMin = new Vector2(0, .5f);
+        rail.rectTransform.anchorMax = handles.anchorMax = new Vector2(1, .5f);
+        var fill = Box(rail.transform, "Fill", Gold);
+        var knob = Box(handles, "Knob", Gold, UiSprites.Circle, diameter, 0);
         knob.raycastTarget = true;
         var slider = track.gameObject.AddComponent<Slider>();
         slider.fillRect = fill.rectTransform;
@@ -576,9 +740,8 @@ internal sealed class WorkshopUiController : MonoBehaviour
             Tint(choice.Button, choice.Active() ? Bronze : Slate);
         }
         _percent.text = Mathf.RoundToInt(Config.DimOpacity * 100) + "%";
-        _motion.alpha = video ? .42f : 1;
+        _motion.alpha = video ? .40f : 1;
         _motion.interactable = !video;
-        _hint.text = video ? "动态视频" : Config.FitMode == BackdropFitMode.Contain ? "仅铺满生效" : "";
     }
 
     private void Close()
