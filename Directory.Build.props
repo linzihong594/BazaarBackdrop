@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <Deterministic>true</Deterministic>
+    <ManagedPath Condition="'$(ManagedPath)' == ''">$(THE_BAZAAR_MANAGED_DIR)</ManagedPath>
+    <ManagedPath Condition="'$(ManagedPath)' == '' and Exists('$(MSBuildThisFileDirectory)game-libs/Managed/Assembly-CSharp.dll')">$(MSBuildThisFileDirectory)game-libs/Managed</ManagedPath>
+    <ManagedPath Condition="'$(ManagedPath)' == ''">$(MSBuildThisFileDirectory)../BazaarVisualStudio/game-libs/Managed</ManagedPath>
+    <HasGameManagedLibs Condition="Exists('$(ManagedPath)/Assembly-CSharp.dll')">true</HasGameManagedLibs>
+  </PropertyGroup>
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('OSX'))">
+    <CreateHardLinksForCopyFilesToOutputDirectoryIfPossible>true</CreateHardLinksForCopyFilesToOutputDirectoryIfPossible>
+    <CreateHardLinksForCopyLocalIfPossible>true</CreateHardLinksForCopyLocalIfPossible>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../BazaarBackdrop.Core/**/*.cs" Exclude="../BazaarBackdrop.Core/bin/**;../BazaarBackdrop.Core/obj/**" />
+    <PackageReference Include="BepInEx.Analyzers" PrivateAssets="all" />
+    <PackageReference Include="BepInEx.Core" />
+    <PackageReference Include="BepInEx.PluginInfoProps" />
+    <PackageReference Include="UnityEngine.Modules" IncludeAssets="compile" />
+    <PackageReference Include="NETStandard.Library" />
+    <PackageReference Include="Newtonsoft.Json" ExcludeAssets="runtime" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(HasGameManagedLibs)' == 'true'">
+    <Reference Include="Assembly-CSharp" HintPath="$(ManagedPath)/Assembly-CSharp.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="UseGameUnityCoreModule" BeforeTargets="ResolveAssemblyReferences" Condition="'$(HasGameManagedLibs)' == 'true'">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'UnityEngine.CoreModule' or '%(Reference.Filename)' == 'UnityEngine.ImageConversionModule' or '%(Reference.Filename)' == 'UnityEngine.VideoModule' or '%(Reference.Filename)' == 'UnityEngine.InputLegacyModule'" />
+      <Reference Include="UnityEngine.UI" HintPath="$(ManagedPath)/UnityEngine.UI.dll" Private="false" />
+      <Reference Include="UnityEngine.ImageConversionModule" HintPath="$(ManagedPath)/UnityEngine.ImageConversionModule.dll" Private="false" />
+      <Reference Include="UnityEngine.VideoModule" HintPath="$(ManagedPath)/UnityEngine.VideoModule.dll" Private="false" />
+      <Reference Include="UnityEngine.InputLegacyModule" HintPath="$(ManagedPath)/UnityEngine.InputLegacyModule.dll" Private="false" />
+      <Reference Include="UnityEngine.CoreModule" HintPath="$(ManagedPath)/UnityEngine.CoreModule.dll" Private="false" />
+    </ItemGroup>
+  </Target>
+</Project>

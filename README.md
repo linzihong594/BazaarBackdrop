@@ -1,0 +1,16 @@
+# 背景工坊 · BazaarBackdrop 0.1.0
+
+为《The Bazaar》主菜单和英雄选择大厅设置本地背景。适用于 Windows 版游戏和 BepInEx 5，可与 BazaarPlusPlus 一起使用。
+
+## 安装与使用
+
+1. 退出游戏。将压缩包里的 BepInEx 文件夹解压到游戏根目录，或把 BazaarBackdrop.dll 放入 BepInEx/plugins/BazaarBackdrop/。
+2. 把 PNG、JPG、JPEG、WebP 图片或 H.264 编码的 MP4 视频直接放入 BepInEx/plugins/BazaarBackdrop/Backgrounds/。首次启动会自动创建此目录，子文件夹不会被扫描。
+3. 进入大厅，点击「背景工坊」金色笔尖按钮。未安装 BazaarPlusPlus 时，按钮位于右上方。点击「打开文件夹」可添加素材，返回后点击「刷新」。
+4. 点击卡片即可应用并保存。可调整画面压暗程度，选择「铺满裁剪」或「完整适应」。呼吸和视差仅用于铺满裁剪的静态图片。视频静音循环播放。按 Esc 或点击「关闭」退出面板。
+
+点击「恢复原版」可切回游戏背景。WebP 需要 Windows 的 WebP 图像扩展。素材无法解码时会显示游戏原背景，详情见 BepInEx 日志。进入对局会停止播放并释放背景和缩略图资源。
+
+## 卸载
+
+退出游戏，备份想保留的素材，删除 BepInEx/plugins/BazaarBackdrop/ 文件夹。如需清除设置，再删除 BepInEx/config/BazaarBackdrop.json。
